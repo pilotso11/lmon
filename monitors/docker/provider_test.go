@@ -71,7 +71,7 @@ func newFakeDaemon(t *testing.T, apiVersion string, restartCounts map[string]int
 	t.Setenv("DOCKER_CERT_PATH", "")
 	p, err := NewDefaultDockerProvider()
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = p.Close() })
+	t.Cleanup(func() { assert.NoError(t, p.Close()) })
 	return p, f
 }
 
@@ -114,4 +114,12 @@ func TestDefaultDockerProvider_RestartContainersStopsOnError(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to restart container missing")
 	assert.Len(t, f.seen(), 1, "should not restart remaining containers after a failure")
+}
+
+func TestNewDefaultDockerProvider_InvalidHost(t *testing.T) {
+	t.Setenv("DOCKER_HOST", "host-without-scheme")
+	p, err := NewDefaultDockerProvider()
+	require.Error(t, err)
+	assert.Nil(t, p)
+	assert.Contains(t, err.Error(), "failed to create Docker client")
 }
