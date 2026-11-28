@@ -10,8 +10,7 @@ import (
 	"lmon/config"
 	"lmon/monitors"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/client"
 )
 
 const Icon = "box"     // Default icon for Docker monitors
@@ -32,7 +31,8 @@ type DefaultDockerProvider struct {
 
 // NewDefaultDockerProvider creates a new DefaultDockerProvider
 func NewDefaultDockerProvider() (*DefaultDockerProvider, error) {
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	// API version negotiation is the default in moby/moby/client.
+	cli, err := client.New(client.FromEnv)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Docker client: %w", err)
 	}
@@ -45,12 +45,12 @@ func (d *DefaultDockerProvider) GetRestartCounts(ctx context.Context, containerN
 
 	for _, name := range containerNames {
 		// Inspect container to get restart count
-		containerJSON, err := d.client.ContainerInspect(ctx, name)
+		inspect, err := d.client.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
 		if err != nil {
 			return nil, fmt.Errorf("failed to inspect container %s: %w", name, err)
 		}
 
-		results[name] = containerJSON.RestartCount
+		results[name] = inspect.Container.RestartCount
 	}
 
 	return results, nil
@@ -60,10 +60,10 @@ func (d *DefaultDockerProvider) GetRestartCounts(ctx context.Context, containerN
 func (d *DefaultDockerProvider) RestartContainers(ctx context.Context, containerNames []string) error {
 	for _, name := range containerNames {
 		timeout := 10 // 10 second timeout for graceful shutdown
-		options := container.StopOptions{
+		options := client.ContainerRestartOptions{
 			Timeout: &timeout,
 		}
-		if err := d.client.ContainerRestart(ctx, name, options); err != nil {
+		if _, err := d.client.ContainerRestart(ctx, name, options); err != nil {
 			return fmt.Errorf("failed to restart container %s: %w", name, err)
 		}
 	}
