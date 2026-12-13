@@ -512,38 +512,7 @@ func (l *Loader) Save(config *Config) error {
 		l.saveMaintenance(fmt.Sprintf("monitoring.docker.%s", name), docker.Maintenance)
 	}
 
-	// Save Kubernetes config if enabled
-	if config.Kubernetes.Enabled {
-		l.v.Set("kubernetes.enabled", config.Kubernetes.Enabled)
-		l.v.Set("kubernetes.in_cluster", config.Kubernetes.InCluster)
-		if config.Kubernetes.Kubeconfig != "" {
-			l.v.Set("kubernetes.kubeconfig", config.Kubernetes.Kubeconfig)
-		}
-		if config.Kubernetes.Namespace != "" {
-			l.v.Set("kubernetes.namespace", config.Kubernetes.Namespace)
-		}
-	}
-
-	// Save Aggregator config if node_label is set
-	if config.Aggregator.NodeLabel != "" {
-		l.v.Set("aggregator.node_label", config.Aggregator.NodeLabel)
-		l.v.Set("aggregator.node_port", config.Aggregator.NodePort)
-		l.v.Set("aggregator.node_metrics_path", config.Aggregator.NodeMetricsPath)
-		l.v.Set("aggregator.scrape_interval", config.Aggregator.ScrapeInterval)
-	}
-
-	// Save Database config if URL is set
-	if config.Database.URL != "" {
-		l.v.Set("database.url", config.Database.URL)
-		l.v.Set("database.retention_days", config.Database.RetentionDays)
-		l.v.Set("database.batch_size", config.Database.BatchSize)
-		l.v.Set("database.write_interval", config.Database.WriteInterval)
-		l.v.Set("database.prune_interval", config.Database.PruneInterval)
-		l.v.Set("database.compact_after", config.Database.CompactAfter)
-		l.v.Set("database.compact_interval", config.Database.CompactInterval)
-	}
-
-	l.saveK8sMonitors(config)
+	l.saveClusterSettings(config)
 
 	// overwrite the config file or create it if it doesn't exist
 	err := l.v.WriteConfig()
@@ -619,4 +588,41 @@ func (l *Loader) saveK8sMonitors(config *Config) {
 		}
 		l.v.Set(fmt.Sprintf("monitoring.k8scnpg.%s.alertthreshold", name), alertThreshold)
 	}
+}
+
+// saveClusterSettings writes the Kubernetes, aggregator, database and k8s
+// monitor sections into viper.
+func (l *Loader) saveClusterSettings(config *Config) {
+	// Save Kubernetes config if enabled
+	if config.Kubernetes.Enabled {
+		l.v.Set("kubernetes.enabled", config.Kubernetes.Enabled)
+		l.v.Set("kubernetes.in_cluster", config.Kubernetes.InCluster)
+		if config.Kubernetes.Kubeconfig != "" {
+			l.v.Set("kubernetes.kubeconfig", config.Kubernetes.Kubeconfig)
+		}
+		if config.Kubernetes.Namespace != "" {
+			l.v.Set("kubernetes.namespace", config.Kubernetes.Namespace)
+		}
+	}
+
+	// Save Aggregator config if node_label is set
+	if config.Aggregator.NodeLabel != "" {
+		l.v.Set("aggregator.node_label", config.Aggregator.NodeLabel)
+		l.v.Set("aggregator.node_port", config.Aggregator.NodePort)
+		l.v.Set("aggregator.node_metrics_path", config.Aggregator.NodeMetricsPath)
+		l.v.Set("aggregator.scrape_interval", config.Aggregator.ScrapeInterval)
+	}
+
+	// Save Database config if URL is set
+	if config.Database.URL != "" {
+		l.v.Set("database.url", config.Database.URL)
+		l.v.Set("database.retention_days", config.Database.RetentionDays)
+		l.v.Set("database.batch_size", config.Database.BatchSize)
+		l.v.Set("database.write_interval", config.Database.WriteInterval)
+		l.v.Set("database.prune_interval", config.Database.PruneInterval)
+		l.v.Set("database.compact_after", config.Database.CompactAfter)
+		l.v.Set("database.compact_interval", config.Database.CompactInterval)
+	}
+
+	l.saveK8sMonitors(config)
 }
