@@ -74,7 +74,7 @@ kubectl apply -f deploy/kubernetes/rbac.yaml
 
 This creates:
 - `lmon-node` ServiceAccount — minimal permissions (read own node)
-- `lmon-aggregator` ServiceAccount — read access to pods, nodes, events, endpoints, services, and CloudNativePG `clusters` and `backups`
+- `lmon-aggregator` ServiceAccount — read access to pods, nodes, events, endpoints, services, and CloudNativePG `clusters`, `backups` and `scheduledbackups`
 
 ## Step 3: Apply ConfigMaps
 

@@ -192,7 +192,7 @@ monitoring:
 | `k8sevents` | Green: 0 failure events, Amber: events < threshold, Red: events >= threshold |
 | `k8snodes` | Green: all nodes Ready with no pressure, Amber: any pressure/cordoned, Red: any NotReady |
 | `k8sservice` | Green: >= threshold% pods healthy, Amber: > 50% healthy, Red: <= 50% or zero pods |
-| `k8scnpg` | Green: all CloudNativePG clusters healthy. Red: any cluster not in a healthy phase or missing ready instances, WAL archiving failing, last backup failed, no completed backup within `max_backup_age`, or an instance pod in CrashLoopBackOff or restarted in the last 15 minutes (init containers included). Reads `postgresql.cnpg.io/v1` resources, so the aggregator needs the CNPG rules in `deploy/kubernetes/rbac.yaml`. |
+| `k8scnpg` | Green: all CloudNativePG clusters healthy. Red: any cluster not in a healthy phase or missing ready instances, WAL archiving failing, last backup failed, no completed backup within `max_backup_age` (only for clusters with a ScheduledBackup or Backup), or an instance pod in CrashLoopBackOff or restarted in the last 15 minutes (init containers included). Reads `postgresql.cnpg.io/v1` resources, so the aggregator needs the CNPG rules in `deploy/kubernetes/rbac.yaml`. |
 
 In aggregator mode, lmon also sends a webhook when a scraped node monitor changes status, or is first seen in a non-Green status, and when a node agent becomes unavailable or recovers. Messages start with the node name.
 

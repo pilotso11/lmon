@@ -58,6 +58,18 @@ func makeBackup(namespace, name, cluster, phase string, stopped time.Time) *unst
 	}}
 }
 
+func makeScheduledBackup(namespace, name, cluster string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "postgresql.cnpg.io/v1",
+		"kind":       "ScheduledBackup",
+		"metadata": map[string]any{
+			"name":      name,
+			"namespace": namespace,
+		},
+		"spec": map[string]any{"cluster": map[string]any{"name": cluster}},
+	}}
+}
+
 func condition(condType, status, message string) map[string]any {
 	return map[string]any{"type": condType, "status": status, "message": message}
 }
@@ -85,8 +97,9 @@ func withInit(pod *corev1.Pod, statuses ...corev1.ContainerStatus) *corev1.Pod {
 
 func newFakeDynamic(objects ...runtime.Object) *dynamicfake.FakeDynamicClient {
 	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
-		clustersGVR: "ClusterList",
-		backupsGVR:  "BackupList",
+		clustersGVR:         "ClusterList",
+		backupsGVR:          "BackupList",
+		scheduledBackupsGVR: "ScheduledBackupList",
 	}, objects...)
 }
 
@@ -174,6 +187,31 @@ func TestK8sProvider_GetClusters(t *testing.T) {
 	}, m.Pods, "init container restarts and CrashLoopBackOff count")
 }
 
+func TestK8sProvider_GetClusters_BackupsConfigured(t *testing.T) {
+	created := time.Now().Add(-100 * time.Hour)
+	dyn := newFakeDynamic(
+		makeCluster("a", "scheduled-db", created, 1, 1, HealthyPhase),
+		makeCluster("a", "failed-backup-db", created, 1, 1, HealthyPhase),
+		makeCluster("a", "no-backups-db", created, 1, 1, HealthyPhase),
+		makeCluster("b", "scheduled-db", created, 1, 1, HealthyPhase),
+		makeScheduledBackup("a", "daily", "scheduled-db"),
+		makeBackup("a", "manual", "failed-backup-db", "failed", time.Time{}),
+	)
+	clusters, err := NewK8sProvider(fake.NewSimpleClientset(), dyn).GetClusters(t.Context(), nil)
+	require.NoError(t, err)
+
+	configured := map[string]bool{}
+	for _, c := range clusters {
+		configured[c.Namespace+"/"+c.Name] = c.BackupsConfigured
+	}
+	assert.Equal(t, map[string]bool{
+		"a/scheduled-db":     true,
+		"a/failed-backup-db": true,
+		"a/no-backups-db":    false,
+		"b/scheduled-db":     false, // the ScheduledBackup is in another namespace
+	}, configured)
+}
+
 func TestK8sProvider_GetClusters_Namespaces(t *testing.T) {
 	created := time.Now().Add(-time.Hour)
 	dyn := newFakeDynamic(
@@ -213,6 +251,7 @@ func TestK8sProvider_GetClusters_Errors(t *testing.T) {
 	}{
 		{name: "clusters", resource: "clusters", dynamic: true, wantErr: "list clusters"},
 		{name: "backups", resource: "backups", dynamic: true, wantErr: "list backups"},
+		{name: "scheduledbackups", resource: "scheduledbackups", dynamic: true, wantErr: "list scheduledbackups"},
 		{name: "pods", resource: "pods", wantErr: "list pods"},
 	}
 	for _, tt := range tests {

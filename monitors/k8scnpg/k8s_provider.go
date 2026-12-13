@@ -19,8 +19,9 @@ import (
 const instanceSelector = "cnpg.io/cluster=%s,cnpg.io/podRole=instance"
 
 var (
-	clustersGVR = schema.GroupVersionResource{Group: "postgresql.cnpg.io", Version: "v1", Resource: "clusters"}
-	backupsGVR  = schema.GroupVersionResource{Group: "postgresql.cnpg.io", Version: "v1", Resource: "backups"}
+	clustersGVR         = schema.GroupVersionResource{Group: "postgresql.cnpg.io", Version: "v1", Resource: "clusters"}
+	backupsGVR          = schema.GroupVersionResource{Group: "postgresql.cnpg.io", Version: "v1", Resource: "backups"}
+	scheduledBackupsGVR = schema.GroupVersionResource{Group: "postgresql.cnpg.io", Version: "v1", Resource: "scheduledbackups"}
 )
 
 // K8sProvider reads CNPG clusters and backups through the dynamic client, so
@@ -68,6 +69,16 @@ func (p *K8sProvider) getClustersInNamespace(ctx context.Context, namespace stri
 	}
 	lastBackups := newestCompletedBackups(backupList.Items)
 
+	scheduledList, err := p.dynamic.Resource(scheduledBackupsGVR).Namespace(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("list scheduledbackups: %w", err)
+	}
+	backupsConfigured := make(map[string]bool)
+	for _, b := range slices.Concat(backupList.Items, scheduledList.Items) {
+		cluster, _, _ := unstructured.NestedString(b.Object, "spec", "cluster", "name")
+		backupsConfigured[b.GetNamespace()+"/"+cluster] = true
+	}
+
 	result := make([]ClusterStatus, 0, len(clusterList.Items))
 	for _, item := range clusterList.Items {
 		key := item.GetNamespace() + "/" + item.GetName()
@@ -92,6 +103,7 @@ func (p *K8sProvider) getClustersInNamespace(ctx context.Context, namespace stri
 			LastBackupFailed:  backupFailed,
 			LastBackupMessage: backupMsg,
 			CreatedAt:         item.GetCreationTimestamp().Time,
+			BackupsConfigured: backupsConfigured[key],
 			LastBackupAt:      lastBackups[key],
 			Pods:              pods,
 		})

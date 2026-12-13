@@ -14,13 +14,14 @@ import (
 
 func healthyCluster(namespace, name string) ClusterStatus {
 	return ClusterStatus{
-		Namespace:      namespace,
-		Name:           name,
-		Phase:          HealthyPhase,
-		Instances:      2,
-		ReadyInstances: 2,
-		CreatedAt:      time.Now().Add(-100 * time.Hour),
-		LastBackupAt:   time.Now().Add(-time.Hour),
+		Namespace:         namespace,
+		Name:              name,
+		Phase:             HealthyPhase,
+		Instances:         2,
+		ReadyInstances:    2,
+		CreatedAt:         time.Now().Add(-100 * time.Hour),
+		BackupsConfigured: true,
+		LastBackupAt:      time.Now().Add(-time.Hour),
 		Pods: []PodStatus{
 			{Name: name + "-1", Restarts: 0},
 			{Name: name + "-2", Restarts: 3},
@@ -118,6 +119,14 @@ func TestCheck(t *testing.T) {
 			})},
 			wantStatus: monitors.RAGRed,
 			wantValue:  "mailbot/mailbot-db: no completed backup (max 36h)",
+		},
+		{
+			name: "no backups configured",
+			clusters: []ClusterStatus{modified(healthyCluster("mailbot", "mailbot-db"), func(c *ClusterStatus) {
+				c.BackupsConfigured = false
+				c.LastBackupAt = time.Time{}
+			})},
+			wantStatus: monitors.RAGGreen,
 		},
 		{
 			name: "no backup on a new cluster",

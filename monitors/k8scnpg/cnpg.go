@@ -16,7 +16,8 @@
 //   - On each check, for each cluster:
 //   - Phase must be healthy and all instances ready.
 //   - The ContinuousArchiving and LastBackupSucceeded conditions must not be False.
-//   - The newest completed Backup must be younger than maxBackupAge.
+//   - If the cluster has a ScheduledBackup or any Backup, the newest completed
+//     Backup must be younger than maxBackupAge.
 //   - No instance pod may be in CrashLoopBackOff or have restarted in the
 //     last 15 minutes. The first check only records restart counts.
 //   - Status is:
@@ -54,6 +55,7 @@ type ClusterStatus struct {
 	LastBackupFailed  bool
 	LastBackupMessage string
 	CreatedAt         time.Time
+	BackupsConfigured bool      // a ScheduledBackup or any Backup exists for the cluster
 	LastBackupAt      time.Time // stoppedAt of the newest completed Backup; zero if none
 	Pods              []PodStatus
 }
@@ -212,7 +214,8 @@ func (m Monitor) clusterProblems(c ClusterStatus, now time.Time, prevRestarts, r
 	if c.LastBackupFailed {
 		problems = append(problems, "last backup failed: "+c.LastBackupMessage)
 	}
-	if m.maxBackupAge > 0 {
+	// Clusters without any backups set up are not expected to have one.
+	if m.maxBackupAge > 0 && c.BackupsConfigured {
 		maxAge := time.Duration(m.maxBackupAge) * time.Hour
 		if !c.LastBackupAt.IsZero() {
 			if age := now.Sub(c.LastBackupAt); age > maxAge {
