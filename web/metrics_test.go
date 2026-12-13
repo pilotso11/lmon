@@ -184,19 +184,20 @@ func TestBuildMetricsDisplayName(t *testing.T) {
 	assert.Equal(t, "Disk: data (/mnt/data)", metrics[0].DisplayName)
 }
 
-// TestNodeName verifies NODE_NAME, set from spec.nodeName in Kubernetes, wins over the pod hostname.
+// TestNodeName verifies LMON_NODE_NAME, set from spec.nodeName in Kubernetes, wins over the pod hostname.
 func TestNodeName(t *testing.T) {
-	t.Setenv("NODE_NAME", "ubuntu-4gb-nbg1-2")
+	t.Setenv("LMON_NODE_NAME", "ubuntu-4gb-nbg1-2")
 	assert.Equal(t, "ubuntu-4gb-nbg1-2", nodeName())
 
-	t.Setenv("NODE_NAME", "")
+	t.Setenv("LMON_NODE_NAME", "")
+	t.Setenv("NODE_NAME", "other-tool")
 	hostname, _ := os.Hostname()
-	assert.Equal(t, hostname, nodeName())
+	assert.Equal(t, hostname, nodeName(), "a bare NODE_NAME belongs to other tools and is ignored")
 }
 
-// TestMetricsUsesNodeName verifies /metrics reports NODE_NAME as the node.
+// TestMetricsUsesNodeName verifies /metrics reports LMON_NODE_NAME as the node.
 func TestMetricsUsesNodeName(t *testing.T) {
-	t.Setenv("NODE_NAME", "node-from-env")
+	t.Setenv("LMON_NODE_NAME", "node-from-env")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	s, _ := StartTestServer(ctx, t, "")

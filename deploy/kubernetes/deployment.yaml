@@ -26,7 +26,7 @@ spec:
               value: "aggregator"
             # The aggregator's monitors are cluster-wide and it can move between
             # nodes, so a fixed name keeps its history in one series.
-            - name: NODE_NAME
+            - name: LMON_NODE_NAME
               value: lmon-aggregator
             - name: LMON_CONFIG_FILE
               value: /etc/lmon/config.yaml

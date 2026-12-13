@@ -44,9 +44,9 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 
 // nodeName identifies this lmon instance in /metrics and database snapshots.
 // In Kubernetes the hostname is the pod name, which changes on every rollout,
-// so NODE_NAME (set from spec.nodeName) is preferred when present.
+// so LMON_NODE_NAME (set from spec.nodeName) is preferred when present.
 func nodeName() string {
-	if name := os.Getenv("NODE_NAME"); name != "" {
+	if name := os.Getenv("LMON_NODE_NAME"); name != "" {
 		return name
 	}
 	hostname, _ := os.Hostname()

@@ -24,7 +24,7 @@ spec:
             - name: LMON_MODE
               value: "node"
             # Names snapshots by node instead of by pod, so history survives rollouts.
-            - name: NODE_NAME
+            - name: LMON_NODE_NAME
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
