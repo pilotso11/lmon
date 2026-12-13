@@ -194,8 +194,6 @@ monitoring:
 | `k8sservice` | Green: >= threshold% pods healthy, Amber: > 50% healthy, Red: <= 50% or zero pods |
 | `k8scnpg` | Green: all CloudNativePG clusters healthy. Red: any cluster not in a healthy phase or missing ready instances, WAL archiving failing, last backup failed, no completed backup within `max_backup_age` (only for clusters with a ScheduledBackup or Backup), or an instance pod in CrashLoopBackOff or restarted in the last 15 minutes (init containers included). Reads `postgresql.cnpg.io/v1` resources, so the aggregator needs the CNPG rules in `deploy/kubernetes/rbac.yaml`. |
 
-In aggregator mode, lmon also sends a webhook when a scraped node monitor changes status, or is first seen in a non-Green status, and when a node agent becomes unavailable or recovers. Messages start with the node name.
-
 ### Aggregator Configuration
 
 The aggregator discovers and scrapes lmon node agents running as a DaemonSet:
@@ -207,6 +205,10 @@ aggregator:
   node_metrics_path: /metrics                       # Metrics endpoint path
   scrape_interval: 30                               # Seconds between scrapes
 ```
+
+The aggregator sends a webhook when a node agent becomes unavailable or recovers, and when a scraped node monitor changes status or is first seen in a non-Green status. Messages start with the node name. Nodes are identified by their Kubernetes node name, so a DaemonSet rollout does not cause new alerts.
+
+These metric alerts use the raw scraped status. They ignore the node monitor's `alertthreshold`, so a monitor that flaps alerts on every change. Keep webhooks disabled on node agents when you run an aggregator, or you get each alert twice.
 
 ### Database Configuration (Optional)
 
