@@ -103,7 +103,7 @@ This repository supports MCP (Model Context Protocol) integrations for enhanced 
 
 8. **deploy/kubernetes/** - Kubernetes manifests:
    - RBAC (ServiceAccounts, ClusterRoles, ClusterRoleBindings)
-   - DaemonSet for node agents (hostPID, host filesystem mounts)
+   - DaemonSet for node agents (host filesystem mounts)
    - Deployment for aggregator (single replica)
    - Services (ClusterIP for aggregator, headless for node discovery)
    - ConfigMaps for node and aggregator configurations

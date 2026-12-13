@@ -87,7 +87,7 @@ kubectl apply -f deploy/kubernetes/configmap-node.yaml
 The default node config monitors:
 - `/hostroot` (the host's root filesystem, mounted read-only)
 - `/hostroot/var` (the host's /var partition)
-- CPU and memory (via host PID namespace)
+- CPU and memory (from `/proc/stat` and `/proc/meminfo`, which report host-wide values)
 
 **Aggregator config** — Kubernetes-native monitors and node discovery:
 
@@ -220,7 +220,6 @@ kubectl apply -f deploy/kubernetes/daemonset.yaml
 The DaemonSet:
 - Runs one pod per node (including control plane nodes via toleration)
 - Mounts the host root filesystem at `/hostroot` (read-only)
-- Uses host PID namespace for accurate CPU/memory metrics
 - Exposes port 8080 for metrics scraping
 
 Verify nodes are running:
@@ -496,7 +495,6 @@ kubectl -n lmon rollout restart deployment/lmon-aggregator
 ### Disk monitors show container-only values
 
 - Ensure the DaemonSet mounts the host root filesystem at `/hostroot`
-- Ensure `hostPID: true` is set on the DaemonSet pod spec
 - Verify disk paths in the ConfigMap point to `/hostroot/...` not `/...`
 
 ### Metrics endpoint not responding

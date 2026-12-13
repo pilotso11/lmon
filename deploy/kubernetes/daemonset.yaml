@@ -17,7 +17,6 @@ spec:
         app.kubernetes.io/component: node
     spec:
       serviceAccountName: lmon-node
-      hostPID: true
       containers:
         - name: lmon
           image: lmon:latest
