@@ -8,6 +8,7 @@ import (
 	"lmon/monitors/disk"
 	"lmon/monitors/docker"
 	"lmon/monitors/healthcheck"
+	"lmon/monitors/k8scnpg"
 	"lmon/monitors/k8sevents"
 	"lmon/monitors/k8snodes"
 	"lmon/monitors/k8sservice"
@@ -40,6 +41,7 @@ func NewMockImplementations(hook *MockWebhookHandler) *mapper.Implementations {
 		K8sEvents:  k8sevents.NewMockProvider(nil, nil),
 		K8sNodes:   k8snodes.NewMockProvider(nil, nil),
 		K8sService: k8sservice.NewMockProvider(nil, nil),
+		K8sCNPG:    k8scnpg.NewMockProvider(nil, nil),
 		Webhook:    hook.webhookCallback,
 	}
 }

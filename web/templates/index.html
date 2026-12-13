@@ -98,6 +98,14 @@
                         </div>
                     </div>
                 </div>
+                <div class="col-md-6">
+                    <div class="card">
+                        <div class="card-header">CloudNativePG Clusters</div>
+                        <div class="card-body" id="k8scnpg-items">
+                            {{ template "itemList" .K8sCNPGItems }}
+                        </div>
+                    </div>
+                </div>
             </div>
             {{ end }}
 

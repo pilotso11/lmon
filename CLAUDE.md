@@ -56,7 +56,7 @@ This repository supports MCP (Model Context Protocol) integrations for enhanced 
    - Configuration can be updated via web UI
    - Mode resolution via `config.ResolveMode()` reading `LMON_MODE`
    - New config sections: `KubernetesConfig`, `AggregatorConfig`, `DatabaseConfig`
-   - K8s monitor configs: `K8sEventsConfig`, `K8sNodesConfig`, `K8sServiceConfig`
+   - K8s monitor configs: `K8sEventsConfig`, `K8sNodesConfig`, `K8sServiceConfig`, `K8sCNPGConfig`
    - Defaults are applied post-unmarshal (not via viper `SetDefault`) to avoid polluting saved config files
 
 3. **monitors/** - Core monitoring system:
@@ -69,6 +69,7 @@ This repository supports MCP (Model Context Protocol) integrations for enhanced 
    - **k8sevents/** - Kubernetes failure event monitoring (CrashLoopBackOff, OOMKilled, etc.)
    - **k8snodes/** - Kubernetes node condition monitoring (Ready, pressure, cordoned)
    - **k8sservice/** - Kubernetes service pod health monitoring via HTTP probes
+   - **k8scnpg/** - CloudNativePG cluster monitoring (health, WAL archiving, backup age, pod restarts) via the dynamic client
    - **mapper/** - Maps configuration to monitor instances using factory methods
 
 4. **aggregator/** - Cluster-wide node aggregation:
@@ -129,6 +130,7 @@ This repository supports MCP (Model Context Protocol) integrations for enhanced 
 - **K8s Events**: Kubernetes failure event counting (Green: 0 events, Amber: < threshold, Red: >= threshold)
 - **K8s Nodes**: Node condition monitoring (Green: all Ready, Amber: pressure/cordoned, Red: NotReady)
 - **K8s Service**: Pod health percentage (Green: >= threshold%, Amber: > 50%, Red: <= 50%)
+- **K8s CNPG**: CloudNativePG clusters (Green: no problems, Red: any unhealthy phase, unready instance, archiving or backup failure, stale backup, or pod restart)
 
 ### Testing Strategy
 

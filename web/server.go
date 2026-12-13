@@ -29,6 +29,7 @@ import (
 	"lmon/monitors/disk"
 	"lmon/monitors/docker"
 	"lmon/monitors/healthcheck"
+	"lmon/monitors/k8scnpg"
 	"lmon/monitors/k8sevents"
 	"lmon/monitors/k8snodes"
 	"lmon/monitors/k8sservice"
@@ -357,6 +358,7 @@ func (s *Server) setupRoutes(ctx context.Context) {
 	s.router.HandleFunc("POST /api/config/k8sevents/{id}", s.handleAddK8sEventsMonitor(ctx))
 	s.router.HandleFunc("POST /api/config/k8snodes/{id}", s.handleAddK8sNodesMonitor(ctx))
 	s.router.HandleFunc("POST /api/config/k8sservice/{id}", s.handleAddK8sServiceMonitor(ctx))
+	s.router.HandleFunc("POST /api/config/k8scnpg/{id}", s.handleAddK8sCNPGMonitor(ctx))
 	s.router.HandleFunc("POST /api/config/webhook", s.handleUpdateWebhook(ctx))
 	s.router.HandleFunc("POST /api/action/docker/{id}/restart", s.handleRestartDockerContainers(ctx))
 	s.router.HandleFunc("POST /api/action/healthcheck/{id}/restart", s.handleRestartHealthcheckContainers(ctx))
@@ -529,6 +531,7 @@ func (s *Server) handleTemplate() func(w http.ResponseWriter, r *http.Request) {
 		k8sEventsItems := make([]UIResult, 0)
 		k8sNodesItems := make([]UIResult, 0)
 		k8sServiceItems := make([]UIResult, 0)
+		k8sCNPGItems := make([]UIResult, 0)
 		for _, item := range items {
 			switch item.Group {
 			case system.Group:
@@ -547,6 +550,8 @@ func (s *Server) handleTemplate() func(w http.ResponseWriter, r *http.Request) {
 				k8sNodesItems = append(k8sNodesItems, item)
 			case k8sservice.Group:
 				k8sServiceItems = append(k8sServiceItems, item)
+			case k8scnpg.Group:
+				k8sCNPGItems = append(k8sCNPGItems, item)
 			}
 			mobileItems = append(mobileItems, item)
 		}
@@ -569,6 +574,7 @@ func (s *Server) handleTemplate() func(w http.ResponseWriter, r *http.Request) {
 		slices.SortFunc(k8sEventsItems, displayNameSorter)
 		slices.SortFunc(k8sNodesItems, displayNameSorter)
 		slices.SortFunc(k8sServiceItems, displayNameSorter)
+		slices.SortFunc(k8sCNPGItems, displayNameSorter)
 
 		// Set even row for styling in mobile view
 		for i, item := range mobileItems {
@@ -593,6 +599,7 @@ func (s *Server) handleTemplate() func(w http.ResponseWriter, r *http.Request) {
 			"K8sEventsItems":      k8sEventsItems,
 			"K8sNodesItems":       k8sNodesItems,
 			"K8sServiceItems":     k8sServiceItems,
+			"K8sCNPGItems":        k8sCNPGItems,
 			"K8sEnabled":          s.config.Kubernetes.Enabled,
 			"MobileItems":         mobileItems,
 			"ActivePage":          activeTemplate,
@@ -905,6 +912,8 @@ func (s *Server) handleDeleteMonitor(ctx context.Context) http.HandlerFunc {
 			m, _ = s.mapper.NewK8sNodes(ctx, id, config.K8sNodesConfig{})
 		case "k8sservice":
 			m, _ = s.mapper.NewK8sService(ctx, id, config.K8sServiceConfig{Threshold: 1})
+		case "k8scnpg":
+			m, _ = s.mapper.NewK8sCNPG(ctx, id, config.K8sCNPGConfig{})
 		default:
 			log.Printf("handleDeleteMonitor invalid type: %s", r.URL.String())
 			http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
@@ -1090,6 +1099,39 @@ func (s *Server) handleAddK8sServiceMonitor(ctx context.Context) http.HandlerFun
 	}
 }
 
+// handleAddK8sCNPGMonitor processes a request to add a new CNPG clusters monitor.
+// Expects a JSON body describing the CNPG monitor to add.
+// Route: POST /api/config/k8scnpg/{id}
+func (s *Server) handleAddK8sCNPGMonitor(ctx context.Context) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
+		if !s.config.Kubernetes.Enabled {
+			http.Error(w, "Kubernetes monitoring is not enabled", http.StatusBadRequest)
+			return
+		}
+
+		id := r.PathValue("id")
+		var cfg config.K8sCNPGConfig
+		ok := s.unmarshallBody(w, r, &cfg)
+		if !ok {
+			return
+		}
+
+		m, err := s.mapper.NewK8sCNPG(ctx, id, cfg)
+		if err != nil {
+			log.Printf("handleAddK8sCNPGMonitor %s: %v", r.URL.String(), err)
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		s.monitor.Add(ctx, m)
+
+		s.saveConfig(w)
+	}
+}
+
 // handleRestartDockerContainers processes a request to restart containers in a Docker monitor.
 // Route: POST /api/action/docker/{id}/restart
 func (s *Server) handleRestartDockerContainers(ctx context.Context) http.HandlerFunc {
@@ -1258,6 +1300,15 @@ func (s *Server) SetConfig(ctx context.Context, cfg config.MonitoringConfig) err
 			}
 			s.monitor.Add(ctx, m)
 			log.Printf("Added K8s Service %v", m)
+		}
+
+		for name, i := range cfg.K8sCNPG {
+			m, err := s.mapper.NewK8sCNPG(ctx, name, i)
+			if err != nil {
+				return err
+			}
+			s.monitor.Add(ctx, m)
+			log.Printf("Added K8s CNPG %v", m)
 		}
 	}
 

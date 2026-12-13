@@ -68,6 +68,7 @@ type MonitoringConfig struct {
 	K8sEvents                map[string]K8sEventsConfig  `mapstructure:"k8sevents"`
 	K8sNodes                 map[string]K8sNodesConfig   `mapstructure:"k8snodes"`
 	K8sService               map[string]K8sServiceConfig `mapstructure:"k8sservice"`
+	K8sCNPG                  map[string]K8sCNPGConfig    `mapstructure:"k8scnpg"`
 	AllowedRestartContainers []string                    // Global whitelist of container names/IDs allowed for restart operations
 }
 
@@ -218,6 +219,14 @@ type K8sServiceConfig struct {
 	AlertThreshold int
 }
 
+// K8sCNPGConfig represents CloudNativePG cluster monitoring configuration
+type K8sCNPGConfig struct {
+	Namespaces     string // Comma-separated; empty means all namespaces
+	MaxBackupAge   int    `mapstructure:"max_backup_age"` // Hours; 0 uses the default (36), negative disables the check
+	Icon           string
+	AlertThreshold int
+}
+
 type Loader struct {
 	v       *viper.Viper
 	paths   []string
@@ -339,6 +348,9 @@ func (l *Loader) Load() (*Config, error) {
 	}
 	if config.Monitoring.K8sService == nil {
 		config.Monitoring.K8sService = make(map[string]K8sServiceConfig)
+	}
+	if config.Monitoring.K8sCNPG == nil {
+		config.Monitoring.K8sCNPG = make(map[string]K8sCNPGConfig)
 	}
 
 	// Apply defaults for new config sections (not via viper to avoid polluting saved files)
@@ -565,6 +577,17 @@ func (l *Loader) Save(config *Config) error {
 			alertThreshold = 1
 		}
 		l.v.Set(fmt.Sprintf("monitoring.k8sservice.%s.alertthreshold", name), alertThreshold)
+	}
+
+	for name, cnpg := range config.Monitoring.K8sCNPG {
+		l.v.Set(fmt.Sprintf("monitoring.k8scnpg.%s.namespaces", name), cnpg.Namespaces)
+		l.v.Set(fmt.Sprintf("monitoring.k8scnpg.%s.max_backup_age", name), cnpg.MaxBackupAge)
+		l.v.Set(fmt.Sprintf("monitoring.k8scnpg.%s.icon", name), cnpg.Icon)
+		alertThreshold := cnpg.AlertThreshold
+		if alertThreshold <= 0 {
+			alertThreshold = 1
+		}
+		l.v.Set(fmt.Sprintf("monitoring.k8scnpg.%s.alertthreshold", name), alertThreshold)
 	}
 
 	// overwrite the config file or create it if it doesn't exist

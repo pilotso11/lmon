@@ -8,14 +8,13 @@ import (
 	"syscall"
 	"time"
 
-	"k8s.io/client-go/kubernetes"
-
 	"lmon/aggregator"
 	"lmon/common"
 	"lmon/config"
 	"lmon/db"
 	"lmon/k8s"
 	"lmon/monitors"
+	"lmon/monitors/k8scnpg"
 	"lmon/monitors/k8sevents"
 	"lmon/monitors/k8snodes"
 	"lmon/monitors/k8sservice"
@@ -58,30 +57,31 @@ func main() {
 	}
 }
 
-// createK8sClientset creates a Kubernetes clientset if kubernetes is enabled.
+// createK8sClients creates Kubernetes clients if kubernetes is enabled.
 // Returns nil if kubernetes is not enabled or if creation fails (non-fatal).
-func createK8sClientset(cfg *config.Config) kubernetes.Interface {
+func createK8sClients(cfg *config.Config) *k8s.Clients {
 	if !cfg.Kubernetes.Enabled {
 		return nil
 	}
-	cs, err := k8s.NewClientset(cfg.Kubernetes.InCluster, cfg.Kubernetes.Kubeconfig)
+	c, err := k8s.NewClients(cfg.Kubernetes.InCluster, cfg.Kubernetes.Kubeconfig)
 	if err != nil {
-		log.Printf("WARNING: Failed to create Kubernetes clientset: %v", err)
+		log.Printf("WARNING: Failed to create Kubernetes clients: %v", err)
 		return nil
 	}
-	log.Printf("Kubernetes clientset created successfully")
-	return cs
+	log.Printf("Kubernetes clients created successfully")
+	return c
 }
 
-// k8sMapperImpls returns mapper Implementations with real K8s providers if a clientset is available.
-func k8sMapperImpls(cs kubernetes.Interface) *mapper.Implementations {
-	if cs == nil {
+// k8sMapperImpls returns mapper Implementations with real K8s providers if clients are available.
+func k8sMapperImpls(c *k8s.Clients) *mapper.Implementations {
+	if c == nil {
 		return nil
 	}
 	return &mapper.Implementations{
-		K8sEvents:  k8sevents.NewK8sProvider(cs),
-		K8sNodes:   k8snodes.NewK8sProvider(cs),
-		K8sService: k8sservice.NewK8sProvider(cs),
+		K8sEvents:  k8sevents.NewK8sProvider(c.Clientset),
+		K8sNodes:   k8snodes.NewK8sProvider(c.Clientset),
+		K8sService: k8sservice.NewK8sProvider(c.Clientset),
+		K8sCNPG:    k8scnpg.NewK8sProvider(c.Clientset, c.Dynamic),
 	}
 }
 
@@ -89,9 +89,8 @@ func startNode(ctx context.Context, cfg *config.Config, l *config.Loader) {
 	// startup monitoring
 	mon := monitors.NewService(ctx, time.Duration(cfg.Monitoring.Interval)*time.Second, 10*time.Second, nil)
 
-	// Create K8s clientset and mapper with allowed restart containers
-	cs := createK8sClientset(cfg)
-	m := mapper.NewMapper(k8sMapperImpls(cs))
+	// Create K8s clients and mapper with allowed restart containers
+	m := mapper.NewMapper(k8sMapperImpls(createK8sClients(cfg)))
 	m.AllowedRestartContainers = cfg.Monitoring.AllowedRestartContainers
 
 	// start server
@@ -184,9 +183,9 @@ func startAggregator(ctx context.Context, cfg *config.Config, l *config.Loader) 
 	// startup monitoring service for local monitors (k8s events, nodes, etc.)
 	mon := monitors.NewService(ctx, time.Duration(cfg.Monitoring.Interval)*time.Second, 10*time.Second, nil)
 
-	// Create K8s clientset and mapper
-	cs := createK8sClientset(cfg)
-	m := mapper.NewMapper(k8sMapperImpls(cs))
+	// Create K8s clients and mapper
+	clients := createK8sClients(cfg)
+	m := mapper.NewMapper(k8sMapperImpls(clients))
 
 	// start server
 	server, err := web.NewServerWithContext(ctx, cfg, l, mon, m)
@@ -211,8 +210,8 @@ func startAggregator(ctx context.Context, cfg *config.Config, l *config.Loader) 
 
 	// Create aggregator provider.
 	var provider aggregator.Provider
-	if cs != nil {
-		lister := aggregator.NewK8sPodLister(cs, cfg.Kubernetes.Namespace)
+	if clients != nil {
+		lister := aggregator.NewK8sPodLister(clients.Clientset, cfg.Kubernetes.Namespace)
 		provider = aggregator.NewK8sProvider(lister)
 		log.Printf("Aggregator using Kubernetes provider (namespace=%q, label=%s)",
 			cfg.Kubernetes.Namespace, cfg.Aggregator.NodeLabel)

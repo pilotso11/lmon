@@ -10,10 +10,14 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"k8s.io/apimachinery/pkg/runtime"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes/fake"
 
 	"lmon/aggregator"
 	"lmon/common"
 	"lmon/config"
+	"lmon/k8s"
 	"lmon/web"
 )
 
@@ -121,4 +125,21 @@ func Test_NewAggregatorSendsWebhooks(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		return strings.HasPrefix(hook.LastMessage.Load(), "node-1: node unavailable: connection refused")
 	}, 3*time.Second, 10*time.Millisecond, "availability alert, got %q", hook.LastMessage.Load())
+}
+
+func Test_K8sMapperImpls(t *testing.T) {
+	assert.Nil(t, k8sMapperImpls(nil))
+
+	impls := k8sMapperImpls(&k8s.Clients{Clientset: fake.NewSimpleClientset(), Dynamic: dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())})
+	assert.NotNil(t, impls.K8sEvents)
+	assert.NotNil(t, impls.K8sNodes)
+	assert.NotNil(t, impls.K8sService)
+	assert.NotNil(t, impls.K8sCNPG)
+}
+
+func Test_CreateK8sClientsDisabled(t *testing.T) {
+	assert.Nil(t, createK8sClients(&config.Config{}))
+	assert.Nil(t, createK8sClients(&config.Config{Kubernetes: config.KubernetesConfig{
+		Enabled: true, Kubeconfig: "/nonexistent/kubeconfig",
+	}}), "creation failure is not fatal")
 }

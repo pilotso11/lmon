@@ -10,6 +10,7 @@ import (
 	"lmon/monitors/disk"
 	"lmon/monitors/docker"
 	"lmon/monitors/healthcheck"
+	"lmon/monitors/k8scnpg"
 	"lmon/monitors/k8sevents"
 	"lmon/monitors/k8snodes"
 	"lmon/monitors/k8sservice"
@@ -156,6 +157,21 @@ func TestNewUIResult_K8sServiceGroup(t *testing.T) {
 	assert.Equal(t, 4, ui.AlertThreshold)
 	assert.Equal(t, "K8s Service", ui.TypeLabel)
 	assert.Equal(t, "status-error", ui.StatusClass)
+}
+
+func TestNewUIResult_K8sCNPGGroup(t *testing.T) {
+	cfg := &config.Config{
+		Monitoring: config.MonitoringConfig{
+			K8sCNPG: map[string]config.K8sCNPGConfig{
+				"databases": {Icon: "server", AlertThreshold: 2},
+			},
+		},
+	}
+	result := monitors.Result{Group: k8scnpg.Group, Status: monitors.RAGRed, Value: "backstage/backstage-db: 1/2 ready"}
+	ui := newUIResult("k8scnpg_databases", result, cfg, 2)
+	assert.Equal(t, "server", ui.Icon)
+	assert.Equal(t, 2, ui.AlertThreshold)
+	assert.Equal(t, "K8s CNPG", ui.TypeLabel)
 }
 
 func TestNewUIResult_ErrorStatus(t *testing.T) {

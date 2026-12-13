@@ -19,7 +19,8 @@ metadata:
     app.kubernetes.io/name: lmon
     app.kubernetes.io/component: aggregator
 ---
-# ClusterRole for aggregator - needs read access to pods, events, nodes, endpoints
+# ClusterRole for aggregator - needs read access to pods, events, nodes, endpoints,
+# and CloudNativePG clusters and backups for the k8scnpg monitor
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -31,6 +32,9 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "nodes", "events", "endpoints", "services"]
     verbs: ["get", "list", "watch"]
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters", "backups"]
+    verbs: ["get", "list"]
 ---
 # ClusterRoleBinding for aggregator
 apiVersion: rbac.authorization.k8s.io/v1

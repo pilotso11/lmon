@@ -27,6 +27,13 @@ data:
       k8snodes:
         cluster:
           icon: hdd-rack
+      # CloudNativePG clusters: health, WAL archiving, backup age and pod restarts.
+      # Needs the postgresql.cnpg.io rules in rbac.yaml.
+      # k8scnpg:
+      #   databases:
+      #     namespaces: ""        # Comma-separated, empty = all
+      #     max_backup_age: 36    # Hours; negative disables the backup age check
+      #     icon: database
       system:
         cpu:
           threshold: 90

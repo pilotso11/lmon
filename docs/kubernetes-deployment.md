@@ -74,7 +74,7 @@ kubectl apply -f deploy/kubernetes/rbac.yaml
 
 This creates:
 - `lmon-node` ServiceAccount — minimal permissions (read own node)
-- `lmon-aggregator` ServiceAccount — read access to pods, nodes, events, endpoints, services
+- `lmon-aggregator` ServiceAccount — read access to pods, nodes, events, endpoints, services, and CloudNativePG `clusters` and `backups`
 
 ## Step 3: Apply ConfigMaps
 
@@ -190,6 +190,11 @@ data:
           port: 3000
           threshold: 80
           icon: globe
+      k8scnpg:
+        databases:
+          namespaces: ""          # Empty = all namespaces
+          max_backup_age: 36      # Hours; negative disables the backup age check
+          icon: database
       system:
         cpu:
           threshold: 90

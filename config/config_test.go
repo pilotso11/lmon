@@ -450,6 +450,14 @@ func TestK8sConfigLoad(t *testing.T) {
 	assert.Equal(t, 80, svc.Threshold)
 	assert.Equal(t, 5, svc.Timeout)
 	assert.Equal(t, "globe", svc.Icon)
+
+	// K8s CNPG
+	assert.Equal(t, K8sCNPGConfig{
+		Namespaces:     "backstage,mailbot",
+		MaxBackupAge:   48,
+		Icon:           "database",
+		AlertThreshold: 2,
+	}, cfg.Monitoring.K8sCNPG["databases"])
 }
 
 func TestK8sConfigSave(t *testing.T) {
@@ -489,6 +497,14 @@ func TestK8sConfigSave(t *testing.T) {
 			Threshold:  80,
 			Timeout:    5,
 			Icon:       "globe",
+		},
+	}
+	cfg.Monitoring.K8sCNPG = map[string]K8sCNPGConfig{
+		"databases": {
+			Namespaces:     "backstage,mailbot",
+			MaxBackupAge:   48,
+			Icon:           "database",
+			AlertThreshold: 2,
 		},
 	}
 
@@ -590,6 +606,8 @@ func TestBackwardCompatibility(t *testing.T) {
 	assert.Equal(t, 0, len(cfg.Monitoring.K8sNodes))
 	assert.NotNil(t, cfg.Monitoring.K8sService)
 	assert.Equal(t, 0, len(cfg.Monitoring.K8sService))
+	assert.NotNil(t, cfg.Monitoring.K8sCNPG)
+	assert.Equal(t, 0, len(cfg.Monitoring.K8sCNPG))
 
 	// Saving should produce the same output as the original
 	saveAndCheckContent(t, loader, cfg, testFile, defaultYaml)

@@ -10,6 +10,7 @@ import (
 	"lmon/monitors/disk"
 	"lmon/monitors/docker"
 	"lmon/monitors/healthcheck"
+	"lmon/monitors/k8scnpg"
 	"lmon/monitors/k8sevents"
 	"lmon/monitors/k8snodes"
 	"lmon/monitors/k8sservice"
@@ -32,6 +33,7 @@ type Implementations struct {
 	K8sEvents  k8sevents.Provider                   // Optional K8s events provider (mock or real)
 	K8sNodes   k8snodes.Provider                    // Optional K8s nodes provider (mock or real)
 	K8sService k8sservice.Provider                  // Optional K8s service provider (mock or real)
+	K8sCNPG    k8scnpg.Provider                     // Optional CNPG provider (mock or real)
 	Webhook    WebhookCallbackFunc                  // Optional webhook callback for testing
 }
 
@@ -133,4 +135,10 @@ func (d Mapper) NewK8sNodes(_ context.Context, name string, cfg config.K8sNodesC
 func (d Mapper) NewK8sService(_ context.Context, name string, cfg config.K8sServiceConfig) (k8sservice.Monitor, error) {
 	name, _ = config.SanitiseName(name)
 	return k8sservice.NewMonitor(name, cfg.Namespace, cfg.Service, cfg.Port, cfg.HealthPath, cfg.Threshold, cfg.Timeout, cfg.Icon, cfg.AlertThreshold, d.Impls.K8sService), nil
+}
+
+// NewK8sCNPG constructs a CNPG clusters monitor using the provided configuration and optional provider.
+func (d Mapper) NewK8sCNPG(_ context.Context, name string, cfg config.K8sCNPGConfig) (k8scnpg.Monitor, error) {
+	name, _ = config.SanitiseName(name)
+	return k8scnpg.NewMonitor(name, cfg.Namespaces, cfg.MaxBackupAge, cfg.Icon, cfg.AlertThreshold, d.Impls.K8sCNPG), nil
 }

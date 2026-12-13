@@ -12,11 +12,13 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
 
 	"lmon/config"
 	"lmon/db"
 	"lmon/monitors"
+	"lmon/monitors/k8scnpg"
 )
 
 // TestNewServerWithContext_Smoke verifies that the server can be created, started, and stopped without panicking.
@@ -890,6 +892,9 @@ func TestSetConfig(t *testing.T) {
 			K8sService: map[string]config.K8sServiceConfig{
 				"api": {Service: "api-svc", Namespace: "default", Threshold: 80, Port: 8080},
 			},
+			K8sCNPG: map[string]config.K8sCNPGConfig{
+				"databases": {Namespaces: "default"},
+			},
 		}
 
 		err := s.SetConfig(ctx, cfg)
@@ -900,7 +905,8 @@ func TestSetConfig(t *testing.T) {
 			_, okEvents := results["k8sevents_pod-events"]
 			_, okNodes := results["k8snodes_cluster"]
 			_, okSvc := results["k8sservice_api"]
-			return okEvents && okNodes && okSvc
+			_, okCNPG := results["k8scnpg_databases"]
+			return okEvents && okNodes && okSvc && okCNPG
 		}, 500*time.Millisecond, 10*time.Millisecond, "k8s monitors should appear in results")
 	})
 
@@ -1171,4 +1177,81 @@ func TestDeleteDockerMonitor(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, "OK\n", body)
 	assert.Equal(t, 0, len(s.config.Monitoring.Docker))
+}
+
+// TestAddK8sCNPGMonitor verifies adding a CNPG monitor via the API.
+func TestAddK8sCNPGMonitor(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.config.Kubernetes.Enabled = true
+	s.Start(ctx)
+
+	data := config.K8sCNPGConfig{
+		Namespaces:     "backstage,mailbot",
+		MaxBackupAge:   48,
+		Icon:           "database",
+		AlertThreshold: 2,
+	}
+	id := "databases"
+	resp, body := PostTestRequest(ctx, t, s, "/api/config/k8scnpg/"+id, data)
+	assert.Equal(t, http.StatusOK, resp.StatusCode, "status code")
+	assert.Equal(t, "OK\n", body)
+
+	cfg, ok := s.config.Monitoring.K8sCNPG[id]
+	assert.True(t, ok, "k8scnpg entry exists")
+	assert.Equal(t, data, cfg, "k8scnpg entry applied")
+
+	reloaded, err := s.loader.Load()
+	require.NoError(t, err)
+	assert.Equal(t, data, reloaded.Monitoring.K8sCNPG[id], "k8scnpg entry saved to disk")
+}
+
+// TestAddK8sCNPGMonitorK8sDisabled verifies CNPG monitors require kubernetes.enabled.
+func TestAddK8sCNPGMonitorK8sDisabled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.Start(ctx)
+
+	resp, _ := PostTestRequest(ctx, t, s, "/api/config/k8scnpg/databases", config.K8sCNPGConfig{})
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}
+
+// TestDeleteK8sCNPGMonitor verifies deleting a CNPG monitor via the API.
+func TestDeleteK8sCNPGMonitor(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.config.Kubernetes.Enabled = true
+	s.Start(ctx)
+
+	id := "databases"
+	resp, _ := PostTestRequest(ctx, t, s, "/api/config/k8scnpg/"+id, config.K8sCNPGConfig{})
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+	resp, body := DeleteTestRequest(ctx, t, s, "/api/config/k8scnpg/"+id)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "OK\n", body)
+	assert.Equal(t, 0, len(s.config.Monitoring.K8sCNPG))
+}
+
+// TestK8sCNPGOnDashboard verifies CNPG results are rendered in their own card.
+func TestK8sCNPGOnDashboard(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.config.Kubernetes.Enabled = true
+	s.mapper.Impls.K8sCNPG.(*k8scnpg.MockProvider).SetClusters([]k8scnpg.ClusterStatus{
+		{Namespace: "backstage", Name: "backstage-db", Phase: k8scnpg.HealthyPhase, Instances: 2, ReadyInstances: 1, CreatedAt: time.Now()},
+	})
+	s.Start(ctx)
+
+	resp, _ := PostTestRequest(ctx, t, s, "/api/config/k8scnpg/databases", config.K8sCNPGConfig{})
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+	assert.Eventually(t, func() bool {
+		_, body := GetTestRequest(ctx, t, s, "/")
+		return strings.Contains(body, `id="k8scnpg-items"`) && strings.Contains(body, "backstage/backstage-db: 1/2 ready")
+	}, time.Second, 20*time.Millisecond)
 }

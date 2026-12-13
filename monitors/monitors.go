@@ -334,6 +334,7 @@ func (s *Service) Save(cfg *config.Config) error {
 	cfg.Monitoring.K8sEvents = make(map[string]config.K8sEventsConfig)
 	cfg.Monitoring.K8sNodes = make(map[string]config.K8sNodesConfig)
 	cfg.Monitoring.K8sService = make(map[string]config.K8sServiceConfig)
+	cfg.Monitoring.K8sCNPG = make(map[string]config.K8sCNPGConfig)
 
 	// Save all the monitors
 	s.monitors.Range(func(key string, m Monitor) bool {

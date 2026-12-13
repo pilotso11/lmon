@@ -6,6 +6,7 @@ import (
 	"lmon/monitors/disk"
 	"lmon/monitors/docker"
 	"lmon/monitors/healthcheck"
+	"lmon/monitors/k8scnpg"
 	"lmon/monitors/k8sevents"
 	"lmon/monitors/k8snodes"
 	"lmon/monitors/k8sservice"
@@ -147,6 +148,19 @@ func newUIResult(id string, item monitors.Result, c *config.Config, failureCount
 				icon = svc.Icon
 				threshold = svc.Threshold
 				alertThreshold = svc.AlertThreshold
+				if alertThreshold <= 0 {
+					alertThreshold = 1
+				}
+				break
+			}
+		}
+	case k8scnpg.Group:
+		typeLabel = "K8s CNPG"
+		icon = k8scnpg.Icon // fallback to the default CNPG icon
+		for k, c := range c.Monitoring.K8sCNPG {
+			if item.Group+"_"+k == id {
+				icon = c.Icon
+				alertThreshold = c.AlertThreshold
 				if alertThreshold <= 0 {
 					alertThreshold = 1
 				}
