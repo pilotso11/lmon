@@ -888,9 +888,10 @@ func (s *Server) handleUpdateWebhook(_ context.Context) http.HandlerFunc {
 			return
 		}
 
-		// The config page shows the redacted URL and posts it back when only
-		// enabling or disabling, so keep the stored URL in that case.
-		if cfg.URL == redactedValue {
+		// The config page never shows the stored URL and posts an empty field
+		// when only enabling or disabling. API clients may echo the redacted
+		// value. Both mean "keep the stored URL".
+		if cfg.URL == "" || cfg.URL == redactedValue {
 			cfg.URL = s.config.Webhook.URL
 		}
 		s.config.Webhook = cfg

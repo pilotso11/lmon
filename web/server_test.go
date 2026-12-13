@@ -612,10 +612,43 @@ func TestWebhookUpdateKeepsURLWhenRedacted(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, real, reloaded.Webhook.URL, "saved file keeps the real URL")
 
+	// The config page leaves the field empty, so an empty URL also means "keep".
+	resp, _ = PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: true, URL: ""})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, config.WebhookConfig{Enabled: true, URL: real}, s.config.Webhook)
+
 	// A new URL still replaces the stored one.
 	resp, _ = PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: true, URL: "https://example.com/new"})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, "https://example.com/new", s.config.Webhook.URL)
+}
+
+// TestWebhookInputNotPrefilled verifies the config page leaves the URL field empty and hints
+// that a URL is stored, so pasting a new URL cannot be mixed with a placeholder.
+func TestWebhookInputNotPrefilled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.config.Webhook = config.WebhookConfig{Enabled: true, URL: "https://hooks.slack.com/services/T000/B000/secret"}
+	s.Start(ctx)
+	defer s.Stop()
+
+	_, body := GetTestRequest(ctx, t, s, "/config")
+	input := body[strings.Index(body, `id="webhook-url-inline"`):]
+	input = input[:strings.Index(input, "/>")]
+	assert.Contains(t, input, `value=""`)
+	assert.Contains(t, input, `placeholder="unchanged (hidden)"`)
+	assert.NotContains(t, input, redactedValue)
+	assert.NotContains(t, input, "required", "an empty field keeps the stored URL")
+
+	s.mu.Lock()
+	s.config.Webhook = config.WebhookConfig{}
+	s.mu.Unlock()
+	_, body = GetTestRequest(ctx, t, s, "/config")
+	input = body[strings.Index(body, `id="webhook-url-inline"`):]
+	input = input[:strings.Index(input, "/>")]
+	assert.Contains(t, input, `placeholder="Webhook URL"`)
+	assert.Contains(t, input, "required", "a URL is needed when none is stored")
 }
 
 // TestWriteJson tests the writeJson function with various data types and error conditions
