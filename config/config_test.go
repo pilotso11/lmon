@@ -776,3 +776,27 @@ func TestSaveMaintenanceRoundTrip(t *testing.T) {
 		assert.NotContains(t, string(body), "maintenance", "no maintenance key when not configured")
 	})
 }
+
+// TestEnvOverridesWithoutFileSections verifies LMON_DATABASE_*, LMON_KUBERNETES_* and LMON_AGGREGATOR_*
+// apply even when the config file has no such sections.
+func TestEnvOverridesWithoutFileSections(t *testing.T) {
+	dir := t.TempDir()
+	testFile := strings.Join([]string{dir, "test.yaml"}, string(os.PathSeparator))
+	require.NoError(t, os.WriteFile(testFile, []byte("web:\n    port: 8080\n"), 0644))
+
+	t.Setenv("LMON_DATABASE_URL", "postgres://lmon@db:5432/lmon")
+	t.Setenv("LMON_DATABASE_RETENTION_DAYS", "14")
+	t.Setenv("LMON_KUBERNETES_ENABLED", "true")
+	t.Setenv("LMON_KUBERNETES_IN_CLUSTER", "false")
+	t.Setenv("LMON_AGGREGATOR_SCRAPE_INTERVAL", "15")
+
+	cfg, err := NewLoader("test.yaml", []string{dir}).Load()
+	require.NoError(t, err)
+	assert.Equal(t, "postgres://lmon@db:5432/lmon", cfg.Database.URL)
+	assert.Equal(t, 14, cfg.Database.RetentionDays)
+	assert.Equal(t, 1000, cfg.Database.BatchSize, "defaults still apply after unmarshal")
+	assert.True(t, cfg.Kubernetes.Enabled)
+	assert.False(t, cfg.Kubernetes.InCluster)
+	assert.Equal(t, 15, cfg.Aggregator.ScrapeInterval)
+	assert.Equal(t, 8080, cfg.Aggregator.NodePort, "defaults still apply after unmarshal")
+}

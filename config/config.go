@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 
 	"github.com/robfig/cron/v3"
@@ -304,9 +305,28 @@ func (l *Loader) init() {
 	l.v.SetEnvPrefix("LMON")
 	l.v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	l.v.AutomaticEnv()
+	// AutomaticEnv only applies to keys viper already knows, so these sections
+	// would ignore env vars when the file does not have them. Bind each key
+	// instead of setting defaults, so saved files stay clean.
+	bindEnvKeys(l.v, "kubernetes", KubernetesConfig{})
+	bindEnvKeys(l.v, "aggregator", AggregatorConfig{})
+	bindEnvKeys(l.v, "database", DatabaseConfig{})
 
 	// Set defualts
 	l.setDefaults()
+}
+
+// bindEnvKeys binds an env var for every field of section, using the same
+// key names that Unmarshal uses.
+func bindEnvKeys(v *viper.Viper, section string, fields any) {
+	t := reflect.TypeOf(fields)
+	for i := range t.NumField() {
+		key := t.Field(i).Tag.Get("mapstructure")
+		if key == "" {
+			key = strings.ToLower(t.Field(i).Name)
+		}
+		_ = v.BindEnv(section + "." + key) // only fails when no key is given
+	}
 }
 
 // Load loads the configuration from file and environment variables
