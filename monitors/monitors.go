@@ -80,15 +80,15 @@ type PushFunc func(ctx context.Context, m Monitor, prev, result Result)
 // Service manages the lifecycle of monitors, periodic checks, and result storage.
 // It is safe for concurrent use.
 type Service struct {
-	period         *common.AtomicDuration
-	timeout        *common.AtomicDuration
-	monitors       *xsync.Map[string, Monitor]                // Map of monitor names to Monitor instances
-	result         *xsync.Map[string, Result]
-	failureCount   *xsync.MapOf[string, *atomic.Int64]        // Track consecutive failures per monitor (atomic to avoid races)
-	maintenance    *xsync.Map[string, *config.MaintenanceConfig] // Optional maintenance windows per monitor
-	cancel         context.CancelFunc
-	push           PushFunc
-	wg             sync.WaitGroup
+	period       *common.AtomicDuration
+	timeout      *common.AtomicDuration
+	monitors     *xsync.Map[string, Monitor] // Map of monitor names to Monitor instances
+	result       *xsync.Map[string, Result]
+	failureCount *xsync.MapOf[string, *atomic.Int64]           // Track consecutive failures per monitor (atomic to avoid races)
+	maintenance  *xsync.Map[string, *config.MaintenanceConfig] // Optional maintenance windows per monitor
+	cancel       context.CancelFunc
+	push         PushFunc
+	wg           sync.WaitGroup
 }
 
 // NewService creates a new monitoring Service.
@@ -159,9 +159,9 @@ func (s *Service) Remove(m Monitor) error {
 		return ErrNotFound{Name: name}
 	}
 	s.monitors.Delete(name)
-	s.result.Delete(name)         // Remove any pending result immediately
-	s.failureCount.Delete(name)   // Remove failure count
-	s.maintenance.Delete(name)    // Remove maintenance window
+	s.result.Delete(name)       // Remove any pending result immediately
+	s.failureCount.Delete(name) // Remove failure count
+	s.maintenance.Delete(name)  // Remove maintenance window
 	return nil
 }
 
@@ -261,19 +261,19 @@ func (s *Service) checkStoreAndPush(ctx context.Context, m Monitor, result Resul
 	result.Group = m.Group()
 	prev, ok := s.result.Load(m.Name()) // get previous result
 	s.result.Store(m.Name(), result)
-	
+
 	// Determine if this is a failure (non-green status)
 	isFailure := result.Status != RAGGreen
-	
+
 	// Get or create atomic counter for this monitor
 	counter, _ := s.failureCount.LoadOrStore(m.Name(), &atomic.Int64{})
-	
+
 	// Get the alert threshold for this monitor
 	threshold := m.AlertThreshold()
-	
+
 	// Check current count before updating
 	prevCount := counter.Load()
-	
+
 	var currentCount int64
 	if isFailure {
 		// Atomically increment failure count
@@ -283,7 +283,7 @@ func (s *Service) checkStoreAndPush(ctx context.Context, m Monitor, result Resul
 		counter.Store(0)
 		currentCount = 0
 	}
-	
+
 	shouldAlert := false
 	if s.push != nil {
 		// Case 1: Recovery to Green. Alert if we had previously reached the alert threshold
@@ -297,7 +297,7 @@ func (s *Service) checkStoreAndPush(ctx context.Context, m Monitor, result Resul
 			shouldAlert = true
 		}
 	}
-	
+
 	if shouldAlert {
 		s.push(ctx, m, prev, result)
 	}
@@ -326,11 +326,15 @@ func (s *Service) GetFailureCount(name string) int {
 // Save persists the current monitor configuration to the provided config struct.
 // It clears disk and healthcheck entries and saves all monitors' configs.
 func (s *Service) Save(cfg *config.Config) error {
-	// Remove all disks, healthchecks, ping, and docker monitors from config
+	// Remove all disks, healthchecks, ping, docker, and k8s monitors from config
 	cfg.Monitoring.Disk = make(map[string]config.DiskConfig)
 	cfg.Monitoring.Healthcheck = make(map[string]config.HealthcheckConfig)
 	cfg.Monitoring.Ping = make(map[string]config.PingConfig)
 	cfg.Monitoring.Docker = make(map[string]config.DockerConfig)
+	cfg.Monitoring.K8sEvents = make(map[string]config.K8sEventsConfig)
+	cfg.Monitoring.K8sNodes = make(map[string]config.K8sNodesConfig)
+	cfg.Monitoring.K8sService = make(map[string]config.K8sServiceConfig)
+	cfg.Monitoring.K8sCNPG = make(map[string]config.K8sCNPGConfig)
 
 	// Save all the monitors
 	s.monitors.Range(func(key string, m Monitor) bool {

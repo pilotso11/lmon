@@ -188,21 +188,21 @@ func Test_Check_PushOnAddWithErr(t *testing.T) {
 // Status changes between failure states (amber <-> red) do NOT trigger alerts.
 func Test_Check_PushOnChange(t *testing.T) {
 	tests := []struct {
-		name           string
-		initial        float64
-		initialStatus  monitors.RAG
-		initialCnt     int
-		second         float64
-		secondStatus   monitors.RAG
-		secondCnt      int
+		name              string
+		initial           float64
+		initialStatus     monitors.RAG
+		initialCnt        int
+		second            float64
+		secondStatus      monitors.RAG
+		secondCnt         int
 		checkSecondStatus bool // Whether to check the second status in webhook
 	}{
 		{"green to red", 79, monitors.RAGGreen, 0, 90, monitors.RAGRed, 1, true},
 		{"green to amber", 79, monitors.RAGGreen, 0, 81, monitors.RAGAmber, 1, true},
-		{"amber to red", 81, monitors.RAGAmber, 1, 90, monitors.RAGRed, 1, false},        // No new alert (both failures), check initial
-		{"red to amber", 90, monitors.RAGRed, 1, 89, monitors.RAGAmber, 1, false},        // No new alert (both failures), check initial
-		{"amber to green", 81, monitors.RAGAmber, 1, 80, monitors.RAGGreen, 2, true},     // Recovery alert
-		{"red to green", 90, monitors.RAGRed, 1, 80, monitors.RAGGreen, 2, true},         // Recovery alert
+		{"amber to red", 81, monitors.RAGAmber, 1, 90, monitors.RAGRed, 1, false},    // No new alert (both failures), check initial
+		{"red to amber", 90, monitors.RAGRed, 1, 89, monitors.RAGAmber, 1, false},    // No new alert (both failures), check initial
+		{"amber to green", 81, monitors.RAGAmber, 1, 80, monitors.RAGGreen, 2, true}, // Recovery alert
+		{"red to green", 90, monitors.RAGRed, 1, 80, monitors.RAGGreen, 2, true},     // Recovery alert
 		{"green to green", 50, monitors.RAGGreen, 0, 60, monitors.RAGGreen, 0, false},
 		{"amber to amber", 85, monitors.RAGAmber, 1, 86, monitors.RAGAmber, 1, false},
 		{"red to red", 92, monitors.RAGRed, 1, 95, monitors.RAGRed, 1, false},
