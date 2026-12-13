@@ -67,10 +67,15 @@ func makePod(namespace, name, cluster string, statuses ...corev1.ContainerStatus
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: namespace,
-			Labels:    map[string]string{clusterLabel: cluster},
+			Labels:    map[string]string{"cnpg.io/cluster": cluster, "cnpg.io/podRole": "instance"},
 		},
 		Status: corev1.PodStatus{ContainerStatuses: statuses},
 	}
+}
+
+func withLabels(pod *corev1.Pod, labels map[string]string) *corev1.Pod {
+	pod.Labels = labels
+	return pod
 }
 
 func withInit(pod *corev1.Pod, statuses ...corev1.ContainerStatus) *corev1.Pod {
@@ -119,8 +124,18 @@ func TestK8sProvider_GetClusters(t *testing.T) {
 			corev1.ContainerStatus{Name: "bootstrap-controller", RestartCount: 4, State: corev1.ContainerState{
 				Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"},
 			}}),
-		// Pods without the cluster label are ignored.
+		// Pods without the cluster label, and job and pooler pods, are ignored.
 		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "backstage"}},
+		withLabels(makePod("backstage", "backstage-db-1-initdb-xyz", "backstage-db",
+			corev1.ContainerStatus{Name: "initdb", RestartCount: 9}), map[string]string{
+			"cnpg.io/cluster": "backstage-db", "cnpg.io/jobRole": "initdb",
+		}),
+		withLabels(makePod("backstage", "backstage-db-pooler-abc", "backstage-db",
+			corev1.ContainerStatus{Name: "pgbouncer", RestartCount: 9}), map[string]string{
+			"cnpg.io/cluster": "backstage-db", "cnpg.io/podRole": "pooler",
+		}),
+		// An instance pod of a different cluster in the same namespace.
+		makePod("backstage", "other-db-1", "other-db", corev1.ContainerStatus{Name: "postgres", RestartCount: 9}),
 	)
 
 	p := NewK8sProvider(cs, dyn)

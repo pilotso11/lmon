@@ -14,8 +14,9 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-// clusterLabel is set by CNPG on every instance pod.
-const clusterLabel = "cnpg.io/cluster"
+// instanceSelector selects a cluster's instance pods. podRole excludes the
+// job and pooler pods that also carry the cluster label.
+const instanceSelector = "cnpg.io/cluster=%s,cnpg.io/podRole=instance"
 
 var (
 	clustersGVR = schema.GroupVersionResource{Group: "postgresql.cnpg.io", Version: "v1", Resource: "clusters"}
@@ -67,19 +68,13 @@ func (p *K8sProvider) getClustersInNamespace(ctx context.Context, namespace stri
 	}
 	lastBackups := newestCompletedBackups(backupList.Items)
 
-	podList, err := p.client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: clusterLabel})
-	if err != nil {
-		return nil, fmt.Errorf("list pods: %w", err)
-	}
-	pods := make(map[string][]PodStatus)
-	for _, pod := range podList.Items {
-		key := pod.Namespace + "/" + pod.Labels[clusterLabel]
-		pods[key] = append(pods[key], podStatus(pod))
-	}
-
 	result := make([]ClusterStatus, 0, len(clusterList.Items))
 	for _, item := range clusterList.Items {
 		key := item.GetNamespace() + "/" + item.GetName()
+		pods, err := p.getInstancePods(ctx, item.GetNamespace(), item.GetName())
+		if err != nil {
+			return nil, err
+		}
 		obj := item.Object
 		phase, _, _ := unstructured.NestedString(obj, "status", "phase")
 		instances, _, _ := unstructured.NestedInt64(obj, "spec", "instances")
@@ -98,10 +93,24 @@ func (p *K8sProvider) getClustersInNamespace(ctx context.Context, namespace stri
 			LastBackupMessage: backupMsg,
 			CreatedAt:         item.GetCreationTimestamp().Time,
 			LastBackupAt:      lastBackups[key],
-			Pods:              pods[key],
+			Pods:              pods,
 		})
 	}
 	return result, nil
+}
+
+func (p *K8sProvider) getInstancePods(ctx context.Context, namespace, cluster string) ([]PodStatus, error) {
+	podList, err := p.client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
+		LabelSelector: fmt.Sprintf(instanceSelector, cluster),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list pods: %w", err)
+	}
+	pods := make([]PodStatus, 0, len(podList.Items))
+	for _, pod := range podList.Items {
+		pods = append(pods, podStatus(pod))
+	}
+	return pods, nil
 }
 
 // newestCompletedBackups maps namespace/cluster to the stoppedAt time of its
