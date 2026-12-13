@@ -1380,3 +1380,32 @@ func TestWebhookURLChangeRejectedWhenSetByEnv(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.False(t, s.config.Webhook.Enabled)
 }
+
+// TestResultsToSnapshotsParsesRealFormats verifies which monitor value formats
+// produce a stored number: percentages and millisecond times only.
+func TestResultsToSnapshotsParsesRealFormats(t *testing.T) {
+	cases := map[string]*float64{
+		"42.3% used":                  ptr(42.3),
+		"85.5% (4 CPUs)":              ptr(85.5),
+		"61.0% (3.8 GB)":              ptr(61.0),
+		"12 ms":                       ptr(12),
+		"200 (200 OK)":                nil,
+		"3/5 healthy (60%)":           nil,
+		"Max restarts: 5":             nil,
+		"2024-prod/pg: archiving":     nil,
+		"2 clusters healthy":          nil,
+		"error getting disk usage: x": nil,
+	}
+	for value, want := range cases {
+		snaps := resultsToSnapshots("n", map[string]monitors.Result{"m": {Value: value}})
+		require.Len(t, snaps, 1)
+		if want == nil {
+			assert.Nil(t, snaps[0].Value, value)
+			continue
+		}
+		require.NotNil(t, snaps[0].Value, value)
+		assert.InDelta(t, *want, *snaps[0].Value, 0.001, value)
+	}
+}
+
+func ptr(f float64) *float64 { return &f }

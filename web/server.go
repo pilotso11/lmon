@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -272,14 +273,21 @@ func (s *Server) startSnapshotWriter(ctx context.Context) {
 	}()
 }
 
+// measuredValue matches values that start with a percentage or a millisecond
+// time, such as "42.3% used", "85.5% (4 CPUs)" and "12 ms". Other values
+// (pod counts, status codes, issue text) have no comparable number.
+var measuredValue = regexp.MustCompile(`^(-?\d+(?:\.\d+)?)(?:%| ms\b)`)
+
 // resultsToSnapshots converts monitor results to database snapshots.
 func resultsToSnapshots(node string, results map[string]monitors.Result) []db.MonitorSnapshot {
 	now := time.Now().UTC()
 	snapshots := make([]db.MonitorSnapshot, 0, len(results))
 	for id, r := range results {
 		var val *float64
-		if v, err := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSuffix(r.Value, "%"), " ms"), 64); err == nil {
-			val = &v
+		if m := measuredValue.FindStringSubmatch(r.Value); m != nil {
+			if v, err := strconv.ParseFloat(m[1], 64); err == nil {
+				val = &v
+			}
 		}
 		snapshots = append(snapshots, db.MonitorSnapshot{
 			RecordedAt:  now,
