@@ -202,6 +202,7 @@ func TestMetricsUsesNodeName(t *testing.T) {
 	defer cancel()
 	s, _ := StartTestServer(ctx, t, "")
 	s.Start(ctx)
+	defer s.Stop()
 
 	_, body := GetTestRequest(ctx, t, s, "/metrics")
 	var payload MetricsPayload
