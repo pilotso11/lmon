@@ -385,15 +385,41 @@ kubectl apply -f ingress.yaml
 
 ## Step 8: Add PostgreSQL for History (Optional)
 
-To enable the history page and sparklines, deploy a PostgreSQL instance and configure the database URL.
+To enable the history page and sparklines, deploy a PostgreSQL instance and give lmon the database URL.
 
-### Using an Existing PostgreSQL
+Each lmon component writes only its own monitor results to the database:
 
-Add the database URL to the aggregator ConfigMap:
+- The aggregator writes its Kubernetes monitors (events, nodes, services, CNPG).
+- Each node agent writes its host monitors (disk, CPU, memory).
+
+The aggregator does not store the metrics it scrapes from node agents. To keep history for node metrics, configure the database on the node agents too. When both use the same database, the history page on the aggregator shows every node, because each row records its node name.
+
+### Store the Database URL in a Secret
+
+The URL contains the password, so keep it in a Secret, not in a ConfigMap:
+
+```bash
+kubectl -n lmon create secret generic lmon-database \
+  --from-literal=url='postgres://lmon:password@postgres.lmon.svc:5432/lmon?sslmode=disable'
+```
+
+Expose it as `LMON_DATABASE_URL` in the aggregator Deployment (`deploy/kubernetes/deployment.yaml`):
+
+```yaml
+          env:
+            - name: LMON_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: lmon-database
+                  key: url
+```
+
+Add the same entry to the node agent DaemonSet (`deploy/kubernetes/daemonset.yaml`) to keep node metric history. lmon does not write env values back to its config file.
+
+The other database settings are not secret. Put them in the `database` section of each ConfigMap if you want to change the defaults:
 
 ```yaml
 database:
-  url: "postgres://lmon:password@postgres.lmon.svc:5432/lmon?sslmode=disable"
   retention_days: 7
   batch_size: 1000
   prune_interval: 60
@@ -403,7 +429,11 @@ database:
 
 ### Quick PostgreSQL Deployment
 
-For testing, deploy a simple PostgreSQL instance:
+For testing, deploy a simple PostgreSQL instance. It reads its password from a Secret:
+
+```bash
+kubectl -n lmon create secret generic postgres --from-literal=password='lmon-secret'
+```
 
 ```yaml
 apiVersion: apps/v1
@@ -430,7 +460,10 @@ spec:
             - name: POSTGRES_USER
               value: lmon
             - name: POSTGRES_PASSWORD
-              value: lmon-secret  # Use a Secret in production
+              valueFrom:
+                secretKeyRef:
+                  name: postgres
+                  key: password
           ports:
             - containerPort: 5432
           volumeMounts:
@@ -453,7 +486,7 @@ spec:
       targetPort: 5432
 ```
 
-Then update the aggregator ConfigMap to include the database section and re-apply.
+Then create the `lmon-database` Secret with the matching password, add `LMON_DATABASE_URL` to the aggregator and node agents as shown above, and re-apply.
 
 ## All-in-One Quick Start
 
