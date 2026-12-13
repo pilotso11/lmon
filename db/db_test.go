@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -723,5 +724,28 @@ func TestPurgeOlderThanInvalidBatchSize(t *testing.T) {
 		cancel()
 		assert.NoError(t, err, "batchSize %d must not loop until the context times out", batchSize)
 		assert.Equal(t, int64(0), deleted, "batchSize %d", batchSize)
+	}
+}
+
+// TestBufferedWriterConcurrentWriteAndClose verifies Write never sends on the channel after
+// Close has closed it. Before the fix this panicked with "send on closed channel".
+func TestBufferedWriterConcurrentWriteAndClose(t *testing.T) {
+	for range 200 {
+		w := NewBufferedWriter(NewNoopStore(), 1000, 0)
+		var start, done sync.WaitGroup
+		start.Add(1)
+		for range 8 {
+			done.Add(1)
+			go func() {
+				defer done.Done()
+				start.Wait()
+				for range 50 {
+					w.Write([]MonitorSnapshot{{Node: "n"}})
+				}
+			}()
+		}
+		start.Done()
+		w.Close()
+		done.Wait()
 	}
 }

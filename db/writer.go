@@ -39,20 +39,20 @@ func NewBufferedWriter(store Store, bufferSize int, writeInterval time.Duration)
 // If the write interval has not elapsed since the last accepted write, the snapshots are dropped.
 // If the channel is full or closed, the snapshots are silently dropped.
 func (w *BufferedWriter) Write(snapshots []MonitorSnapshot) {
+	// Hold the lock through the send so Close cannot close the channel between
+	// the closed check and the send. The send never blocks, so neither does Close.
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.closed {
-		w.mu.Unlock()
 		return
 	}
 	// Check write interval
 	if w.writeInterval > 0 {
 		if time.Since(w.lastWrite) < w.writeInterval {
-			w.mu.Unlock()
 			return
 		}
 		w.lastWrite = time.Now()
 	}
-	w.mu.Unlock()
 
 	select {
 	case w.ch <- snapshots:
