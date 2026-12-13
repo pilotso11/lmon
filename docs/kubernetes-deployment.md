@@ -66,14 +66,14 @@ kubectl create namespace lmon
 
 ## Step 2: Apply RBAC
 
-The RBAC manifest creates service accounts and cluster roles for both node agents and the aggregator.
+The RBAC manifest creates service accounts for the node agents and the aggregator, and a cluster role for the aggregator.
 
 ```bash
 kubectl apply -f deploy/kubernetes/rbac.yaml
 ```
 
 This creates:
-- `lmon-node` ServiceAccount — minimal permissions (read own node)
+- `lmon-node` ServiceAccount — no cluster permissions. Node agents do not enable Kubernetes and do not call the API.
 - `lmon-aggregator` ServiceAccount — read access to pods, nodes, events, endpoints, services, and CloudNativePG `clusters`, `backups` and `scheduledbackups`
 
 ## Step 3: Apply ConfigMaps
@@ -546,6 +546,6 @@ kubectl -n lmon rollout restart deployment/lmon-aggregator
 
 ```bash
 kubectl delete namespace lmon
-kubectl delete clusterrole lmon-aggregator lmon-node
-kubectl delete clusterrolebinding lmon-aggregator lmon-node
+kubectl delete clusterrole lmon-aggregator lmon-node --ignore-not-found  # lmon-node exists only on older installs
+kubectl delete clusterrolebinding lmon-aggregator lmon-node --ignore-not-found
 ```

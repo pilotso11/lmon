@@ -1,5 +1,6 @@
 ---
-# ServiceAccount for lmon node agents (DaemonSet)
+# ServiceAccount for lmon node agents (DaemonSet). Node agents do not call the
+# Kubernetes API, so it has no ClusterRole.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -51,34 +52,4 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: lmon-aggregator
-    namespace: lmon
----
-# ClusterRole for node agents - minimal permissions
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: lmon-node
-  labels:
-    app.kubernetes.io/name: lmon
-    app.kubernetes.io/component: node
-rules:
-  - apiGroups: [""]
-    resources: ["nodes"]
-    verbs: ["get"]
----
-# ClusterRoleBinding for node agents
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: lmon-node
-  labels:
-    app.kubernetes.io/name: lmon
-    app.kubernetes.io/component: node
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: lmon-node
-subjects:
-  - kind: ServiceAccount
-    name: lmon-node
     namespace: lmon
