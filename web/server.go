@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"lmon/aggregator"
 	"lmon/config"
 	"lmon/db"
 	"lmon/monitors"
@@ -389,15 +390,63 @@ func (s *Server) pushToWebhook(ctx context.Context, m monitors.Monitor, prev mon
 	wh := s.config.Webhook
 	s.mu.Unlock()
 	if wh.Enabled {
-		timestamp := time.Now().UTC().Format("15:04:05 UTC")
-		msg := fmt.Sprintf("%s: %s %s [ %s ] (%s)", m.DisplayName(), result.Status.String(), getResultArrow(prev, result), result.Value, timestamp)
-		go func() {
-			err := webhook.Send(ctx, wh.URL, msg)
-			if err != nil {
-				log.Printf("pushToWebhook:%s:  %v", wh.URL, err)
-			}
-		}()
+		msg := fmt.Sprintf("%s: %s %s [ %s ] (%s)", m.DisplayName(), result.Status.String(), getResultArrow(prev, result), result.Value, webhookTimestamp())
+		sendWebhookAsync(ctx, wh.URL, msg)
 	}
+}
+
+func webhookTimestamp() string {
+	return time.Now().UTC().Format("15:04:05 UTC")
+}
+
+func sendWebhookAsync(ctx context.Context, url string, msg string) {
+	go func() {
+		err := webhook.Send(ctx, url, msg)
+		if err != nil {
+			log.Printf("sendWebhook:%s:  %v", url, err)
+		}
+	}()
+}
+
+// SendWebhook asynchronously sends msg to the configured webhook if it is enabled.
+func (s *Server) SendWebhook(msg string) {
+	s.mu.Lock()
+	wh := s.config.Webhook
+	s.mu.Unlock()
+	if wh.Enabled {
+		sendWebhookAsync(s.ctx, wh.URL, msg)
+	}
+}
+
+// PushNodeAvailability sends a webhook when a node agent becomes unavailable or recovers.
+// It matches aggregator.PushFunc.
+func (s *Server) PushNodeAvailability(node string, available bool, message string) {
+	if available {
+		s.SendWebhook(fmt.Sprintf("%s: %s (%s)", node, message, webhookTimestamp()))
+		return
+	}
+	s.SendWebhook(fmt.Sprintf("%s: node unavailable: %s (%s)", node, message, webhookTimestamp()))
+}
+
+// PushNodeMetric sends a webhook when a scraped node metric changes status.
+// It matches aggregator.MetricPushFunc.
+func (s *Server) PushNodeMetric(node string, m aggregator.ScrapedMetric, prevStatus string) {
+	name := m.DisplayName
+	if name == "" {
+		name = m.ID
+	}
+	arrow := getResultArrow(monitors.Result{Status: parseRAG(prevStatus)}, monitors.Result{Status: parseRAG(m.Status)})
+	s.SendWebhook(fmt.Sprintf("%s: %s: %s %s [ %s ] (%s)", node, name, m.Status, arrow, m.Value, webhookTimestamp()))
+}
+
+// parseRAG reverses monitors.RAG.String for statuses received over /metrics.
+func parseRAG(status string) monitors.RAG {
+	for _, r := range []monitors.RAG{monitors.RAGGreen, monitors.RAGAmber, monitors.RAGRed, monitors.RAGError} {
+		if r.String() == status {
+			return r
+		}
+	}
+	return monitors.RAGUnknown
 }
 
 // handleHealthCheck responds with HTTP 200 OK for health check probes.

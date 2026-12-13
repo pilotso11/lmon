@@ -21,11 +21,12 @@ type NodeEndpoint struct {
 
 // ScrapedMetric represents a single monitor metric scraped from a node.
 type ScrapedMetric struct {
-	ID      string `json:"id"`
-	Type    string `json:"type"`
-	Status  string `json:"status"`
-	Value   string `json:"value"`
-	Message string `json:"message"`
+	ID          string `json:"id"`
+	Type        string `json:"type"`
+	DisplayName string `json:"display_name,omitempty"`
+	Status      string `json:"status"`
+	Value       string `json:"value"`
+	Message     string `json:"message"`
 }
 
 // ScrapedPayload is the result of scraping a node's /metrics endpoint.
@@ -53,6 +54,11 @@ type Provider interface {
 // PushFunc is called when a node's availability state changes.
 type PushFunc func(node string, available bool, message string)
 
+// MetricPushFunc is called when a scraped metric's status differs from the
+// previous successful scrape of the same node, or when a metric is first seen
+// in a non-Green status. prevStatus is empty on first sighting.
+type MetricPushFunc func(node string, metric ScrapedMetric, prevStatus string)
+
 // Aggregator discovers lmon nodes and scrapes their /metrics endpoints.
 type Aggregator struct {
 	results        *xsync.Map[string, NodeResult]
@@ -62,9 +68,13 @@ type Aggregator struct {
 	metricsPath    string
 	scrapeInterval time.Duration
 	push           PushFunc
-	cancel         context.CancelFunc
-	wg             sync.WaitGroup
-	startOnce      sync.Once
+	metricPush     MetricPushFunc
+	// lastStatus maps node name to metric ID to status from the node's last
+	// successful scrape. Each node is scraped by one goroutine at a time.
+	lastStatus *xsync.Map[string, map[string]string]
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
+	startOnce  sync.Once
 }
 
 // NewAggregator creates a new Aggregator with the given configuration.
@@ -83,7 +93,14 @@ func NewAggregator(provider Provider, nodeLabel string, nodePort int, metricsPat
 		metricsPath:    metricsPath,
 		scrapeInterval: scrapeInterval,
 		push:           push,
+		lastStatus:     xsync.NewMap[string, map[string]string](),
 	}
+}
+
+// SetMetricPush sets the callback for scraped metric status changes.
+// Call it before Start.
+func (a *Aggregator) SetMetricPush(push MetricPushFunc) {
+	a.metricPush = push
 }
 
 // Start begins the aggregator's discovery and scrape loop.
@@ -206,4 +223,23 @@ func (a *Aggregator) scrapeNode(ctx context.Context, node NodeEndpoint) {
 	if a.push != nil && hasPrev && !prev.Available {
 		a.push(node.Name, true, "node recovered")
 	}
+
+	a.pushMetricChanges(node.Name, metrics.Monitors)
+}
+
+func (a *Aggregator) pushMetricChanges(node string, metrics []ScrapedMetric) {
+	prevStatuses, _ := a.lastStatus.Load(node)
+	statuses := make(map[string]string, len(metrics))
+	for _, m := range metrics {
+		statuses[m.ID] = m.Status
+		if a.metricPush == nil {
+			continue
+		}
+		prevStatus, seen := prevStatuses[m.ID]
+		// A node that is already broken when first scraped must still alert.
+		if (seen && prevStatus != m.Status) || (!seen && m.Status != "Green") {
+			a.metricPush(node, m, prevStatus)
+		}
+	}
+	a.lastStatus.Store(node, statuses)
 }

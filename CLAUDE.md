@@ -75,7 +75,7 @@ This repository supports MCP (Model Context Protocol) integrations for enhanced 
    - Discovers lmon node agents via Kubernetes pod labels
    - Scrapes `/metrics` JSON endpoints from each node in parallel
    - Stores results in a thread-safe `xsync.Map`
-   - Fires webhooks on node availability state changes
+   - Fires webhooks on node availability changes and on scraped metric status changes (wired to the server webhook in main.go)
    - Provider interface with K8sProvider (real) and MockProvider (tests)
    - Types: `ScrapedMetric`, `ScrapedPayload`, `NodeResult`, `NodeEndpoint`
 

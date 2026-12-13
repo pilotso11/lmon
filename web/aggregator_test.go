@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -147,4 +148,76 @@ func TestSetupAggregatorRoutes(t *testing.T) {
 	assert.NotPanics(t, func() {
 		s.SetupAggregatorRoutes(agg)
 	})
+}
+
+func enableTestWebhook(ctx context.Context, t *testing.T, s *Server) {
+	t.Helper()
+	resp, _ := PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{
+		Enabled: true,
+		URL:     s.ServerUrl + "/testhook",
+	})
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
+func TestPushNodeMetric(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, hook := StartTestServer(ctx, t, "")
+	s.Start(ctx)
+	enableTestWebhook(ctx, t, s)
+
+	s.PushNodeMetric("ubuntu-4gb-nbg1-2", aggregator.ScrapedMetric{
+		ID:          "disk_data",
+		DisplayName: "Disk: data (/hostroot/mnt/data)",
+		Status:      "Red",
+		Value:       "92%",
+	}, "Green")
+
+	assert.Eventually(t, func() bool {
+		return strings.HasPrefix(hook.LastMessage.Load(), "ubuntu-4gb-nbg1-2: Disk: data (/hostroot/mnt/data): Red ↘ [ 92% ] (")
+	}, time.Second, 10*time.Millisecond, "got %q", hook.LastMessage.Load())
+}
+
+func TestPushNodeMetricFallsBackToID(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, hook := StartTestServer(ctx, t, "")
+	s.Start(ctx)
+	enableTestWebhook(ctx, t, s)
+
+	// Older agents do not send a display name; first sighting has no arrow.
+	s.PushNodeMetric("node-1", aggregator.ScrapedMetric{ID: "disk_data", Status: "Amber", Value: "85%"}, "")
+
+	assert.Eventually(t, func() bool {
+		return strings.HasPrefix(hook.LastMessage.Load(), "node-1: disk_data: Amber  [ 85% ] (")
+	}, time.Second, 10*time.Millisecond, "got %q", hook.LastMessage.Load())
+}
+
+func TestPushNodeAvailability(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, hook := StartTestServer(ctx, t, "")
+	s.Start(ctx)
+	enableTestWebhook(ctx, t, s)
+
+	s.PushNodeAvailability("node-1", false, "connection refused")
+	assert.Eventually(t, func() bool {
+		return strings.HasPrefix(hook.LastMessage.Load(), "node-1: node unavailable: connection refused (")
+	}, time.Second, 10*time.Millisecond, "got %q", hook.LastMessage.Load())
+
+	s.PushNodeAvailability("node-1", true, "node recovered")
+	assert.Eventually(t, func() bool {
+		return strings.HasPrefix(hook.LastMessage.Load(), "node-1: node recovered (")
+	}, time.Second, 10*time.Millisecond, "got %q", hook.LastMessage.Load())
+}
+
+func TestSendWebhookDisabled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, hook := StartTestServer(ctx, t, "")
+	s.Start(ctx)
+
+	s.SendWebhook("should not be sent")
+	time.Sleep(50 * time.Millisecond)
+	assert.Equal(t, int32(0), hook.Cnt.Load())
 }

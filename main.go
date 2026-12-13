@@ -163,6 +163,21 @@ func setupDatabase(ctx context.Context, cfg *config.Config) (db.Store, *db.Buffe
 	return store, writer, retention
 }
 
+// newAggregator creates an aggregator whose node availability and node metric
+// status changes are sent to the server's webhook.
+func newAggregator(cfg *config.Config, provider aggregator.Provider, server *web.Server) *aggregator.Aggregator {
+	agg := aggregator.NewAggregator(
+		provider,
+		cfg.Aggregator.NodeLabel,
+		cfg.Aggregator.NodePort,
+		cfg.Aggregator.NodeMetricsPath,
+		time.Duration(cfg.Aggregator.ScrapeInterval)*time.Second,
+		server.PushNodeAvailability,
+	)
+	agg.SetMetricPush(server.PushNodeMetric)
+	return agg
+}
+
 func startAggregator(ctx context.Context, cfg *config.Config, l *config.Loader) {
 	log.Printf("Starting aggregator mode")
 
@@ -206,14 +221,7 @@ func startAggregator(ctx context.Context, cfg *config.Config, l *config.Loader) 
 		provider = aggregator.NewMockProvider(nil, nil)
 	}
 
-	agg := aggregator.NewAggregator(
-		provider,
-		cfg.Aggregator.NodeLabel,
-		cfg.Aggregator.NodePort,
-		cfg.Aggregator.NodeMetricsPath,
-		time.Duration(cfg.Aggregator.ScrapeInterval)*time.Second,
-		nil,
-	)
+	agg := newAggregator(cfg, provider, server)
 
 	// Setup aggregator routes (overrides default dashboard with aggregator view)
 	server.SetupAggregatorRoutes(agg)

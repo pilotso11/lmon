@@ -173,3 +173,12 @@ func TestMetricsEmptyResults(t *testing.T) {
 	assert.True(t, ok, "monitors field should exist in JSON response")
 	assert.True(t, len(monitorsJSON) > 0 && monitorsJSON[0] == '[', "monitors should be a JSON array, not null")
 }
+
+// TestBuildMetricsDisplayName verifies the display name is exported so the aggregator can use it in alerts.
+func TestBuildMetricsDisplayName(t *testing.T) {
+	metrics := buildMetrics(map[string]monitors.Result{
+		"disk_data": {Status: monitors.RAGRed, Group: "disk", DisplayName: "Disk: data (/mnt/data)", Value: "92%"},
+	})
+	assert.Len(t, metrics, 1)
+	assert.Equal(t, "Disk: data (/mnt/data)", metrics[0].DisplayName)
+}

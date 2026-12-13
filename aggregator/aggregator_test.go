@@ -3,6 +3,7 @@ package aggregator
 import (
 	"context"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -205,4 +206,153 @@ func TestAggregatorDefaults(t *testing.T) {
 	agg := NewAggregator(provider, "app=lmon", 0, "", 100*time.Millisecond, nil)
 	require.Equal(t, 8080, agg.nodePort)
 	require.Equal(t, "/metrics", agg.metricsPath)
+}
+
+type metricPushCall struct {
+	node       string
+	metric     ScrapedMetric
+	prevStatus string
+}
+
+type metricPushRecorder struct {
+	mu    sync.Mutex
+	calls []metricPushCall
+}
+
+func (r *metricPushRecorder) push(node string, m ScrapedMetric, prevStatus string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, metricPushCall{node: node, metric: m, prevStatus: prevStatus})
+}
+
+func (r *metricPushRecorder) take() []metricPushCall {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	calls := r.calls
+	r.calls = nil
+	return calls
+}
+
+const node1Endpoint = "http://10.0.0.1:8080/metrics"
+
+func newMetricTestAggregator(monitors ...ScrapedMetric) (*Aggregator, *MockProvider, *metricPushRecorder) {
+	nodes := []NodeEndpoint{{Name: "node-1", Address: "10.0.0.1", Port: 8080}}
+	provider := NewMockProvider(nodes, map[string]*ScrapedPayload{
+		node1Endpoint: {Node: "node-1", Monitors: monitors},
+	})
+	rec := &metricPushRecorder{}
+	agg := NewAggregator(provider, "app=lmon-node", 8080, "/metrics", time.Minute, nil)
+	agg.SetMetricPush(rec.push)
+	return agg, provider, rec
+}
+
+func TestAggregatorMetricFirstSeenGreenNoAlert(t *testing.T) {
+	agg, _, rec := newMetricTestAggregator(ScrapedMetric{ID: "disk_data", Status: "Green", Value: "40%"})
+
+	agg.scrapeAll(t.Context())
+
+	assert.Empty(t, rec.take(), "first sighting of a Green metric should not alert")
+}
+
+func TestAggregatorMetricFirstSeenNonGreenAlerts(t *testing.T) {
+	agg, _, rec := newMetricTestAggregator(
+		ScrapedMetric{ID: "cpu", Status: "Green", Value: "10%"},
+		ScrapedMetric{ID: "disk_data", Status: "Red", Value: "92%"},
+	)
+
+	agg.scrapeAll(t.Context())
+
+	calls := rec.take()
+	require.Len(t, calls, 1)
+	assert.Equal(t, "node-1", calls[0].node)
+	assert.Equal(t, "disk_data", calls[0].metric.ID)
+	assert.Equal(t, "Red", calls[0].metric.Status)
+	assert.Equal(t, "", calls[0].prevStatus, "first sighting has no previous status")
+}
+
+func TestAggregatorMetricStatusChangeAlerts(t *testing.T) {
+	agg, provider, rec := newMetricTestAggregator(ScrapedMetric{ID: "disk_data", Status: "Green", Value: "40%"})
+	agg.scrapeAll(t.Context())
+	require.Empty(t, rec.take())
+
+	provider.SetMetrics(node1Endpoint, &ScrapedPayload{Node: "node-1", Monitors: []ScrapedMetric{
+		{ID: "disk_data", Status: "Red", Value: "92%"},
+	}})
+	agg.scrapeAll(t.Context())
+
+	calls := rec.take()
+	require.Len(t, calls, 1)
+	assert.Equal(t, "Red", calls[0].metric.Status)
+	assert.Equal(t, "92%", calls[0].metric.Value)
+	assert.Equal(t, "Green", calls[0].prevStatus)
+
+	provider.SetMetrics(node1Endpoint, &ScrapedPayload{Node: "node-1", Monitors: []ScrapedMetric{
+		{ID: "disk_data", Status: "Green", Value: "50%"},
+	}})
+	agg.scrapeAll(t.Context())
+
+	calls = rec.take()
+	require.Len(t, calls, 1, "recovery to Green should alert")
+	assert.Equal(t, "Green", calls[0].metric.Status)
+	assert.Equal(t, "Red", calls[0].prevStatus)
+}
+
+func TestAggregatorMetricNoChangeNoAlert(t *testing.T) {
+	agg, provider, rec := newMetricTestAggregator(ScrapedMetric{ID: "disk_data", Status: "Red", Value: "92%"})
+	agg.scrapeAll(t.Context())
+	require.Len(t, rec.take(), 1)
+
+	// Same status with a different value is not a status change.
+	provider.SetMetrics(node1Endpoint, &ScrapedPayload{Node: "node-1", Monitors: []ScrapedMetric{
+		{ID: "disk_data", Status: "Red", Value: "93%"},
+	}})
+	agg.scrapeAll(t.Context())
+
+	assert.Empty(t, rec.take())
+}
+
+func TestAggregatorMetricComparesWithLastSuccessfulScrape(t *testing.T) {
+	agg, provider, rec := newMetricTestAggregator(ScrapedMetric{ID: "disk_data", Status: "Red", Value: "92%"})
+	agg.scrapeAll(t.Context())
+	require.Len(t, rec.take(), 1)
+
+	provider.SetScrapeError(node1Endpoint, fmt.Errorf("timeout"))
+	agg.scrapeAll(t.Context())
+	provider.SetScrapeError(node1Endpoint, nil)
+	agg.scrapeAll(t.Context())
+
+	assert.Empty(t, rec.take(), "a failed scrape in between should not reset metric history")
+}
+
+func TestAggregatorNodeDownAndRecoveryPush(t *testing.T) {
+	nodes := []NodeEndpoint{{Name: "node-1", Address: "10.0.0.1", Port: 8080}}
+	provider := NewMockProvider(nodes, map[string]*ScrapedPayload{node1Endpoint: {Node: "node-1"}})
+
+	type availCall struct {
+		node      string
+		available bool
+		message   string
+	}
+	var mu sync.Mutex
+	var calls []availCall
+	push := func(node string, available bool, message string) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls = append(calls, availCall{node, available, message})
+	}
+	agg := NewAggregator(provider, "app=lmon-node", 8080, "/metrics", time.Minute, push)
+
+	agg.scrapeAll(t.Context())
+	provider.SetScrapeError(node1Endpoint, fmt.Errorf("connection refused"))
+	agg.scrapeAll(t.Context())
+	agg.scrapeAll(t.Context()) // still down: no repeat
+	provider.SetScrapeError(node1Endpoint, nil)
+	agg.scrapeAll(t.Context())
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []availCall{
+		{"node-1", false, "connection refused"},
+		{"node-1", true, "node recovered"},
+	}, calls)
 }
