@@ -14,6 +14,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -893,6 +894,10 @@ func (s *Server) handleUpdateWebhook(_ context.Context) http.HandlerFunc {
 		// value. Both mean "keep the stored URL".
 		if cfg.URL == "" || cfg.URL == redactedValue {
 			cfg.URL = s.config.Webhook.URL
+		} else if cfg.URL != s.config.Webhook.URL && os.Getenv("LMON_WEBHOOK_URL") != "" {
+			// Save never writes an env-supplied URL, so the change would be lost on restart.
+			http.Error(w, "webhook URL is set by LMON_WEBHOOK_URL", http.StatusConflict)
+			return
 		}
 		s.config.Webhook = cfg
 

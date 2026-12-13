@@ -1359,3 +1359,24 @@ func TestAddK8sCNPGMonitorDocumentedKeys(t *testing.T) {
 		AlertThreshold: 3,
 	}, s.config.Monitoring.K8sCNPG["databases"])
 }
+
+// TestWebhookURLChangeRejectedWhenSetByEnv verifies the API refuses a new URL while
+// LMON_WEBHOOK_URL controls it, since Save would not keep the change.
+func TestWebhookURLChangeRejectedWhenSetByEnv(t *testing.T) {
+	t.Setenv("LMON_WEBHOOK_URL", "https://hooks.slack.com/services/T000/B000/env")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.config.Webhook = config.WebhookConfig{Enabled: true, URL: "https://hooks.slack.com/services/T000/B000/env"}
+	s.Start(ctx)
+	defer s.Stop()
+
+	resp, _ := PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: true, URL: "https://example.com/new"})
+	assert.Equal(t, http.StatusConflict, resp.StatusCode)
+	assert.Equal(t, "https://hooks.slack.com/services/T000/B000/env", s.config.Webhook.URL)
+
+	// Enabling or disabling still works.
+	resp, _ = PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: false})
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.False(t, s.config.Webhook.Enabled)
+}
