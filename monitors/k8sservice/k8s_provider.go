@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 )
@@ -32,28 +33,31 @@ func (p *K8sProvider) GetPodHealth(ctx context.Context, namespace, service strin
 		return nil, fmt.Errorf("get endpoints for %s/%s: %w", namespace, service, err)
 	}
 
+	timeoutDuration := time.Duration(timeout) * time.Millisecond
 	var pods []PodEndpoint
 	for _, subset := range ep.Subsets {
 		for _, addr := range subset.Addresses {
-			name := ""
-			if addr.TargetRef != nil {
-				name = addr.TargetRef.Name
-			}
+			url := fmt.Sprintf("http://%s:%d%s", addr.IP, port, healthPath)
 			pods = append(pods, PodEndpoint{
-				Name: name,
-				IP:   addr.IP,
+				Name:    targetName(addr),
+				IP:      addr.IP,
+				Healthy: probeHealth(ctx, p.httpClient, url, timeoutDuration),
 			})
+		}
+		// Pods failing their readiness probe count as unhealthy without a probe.
+		for _, addr := range subset.NotReadyAddresses {
+			pods = append(pods, PodEndpoint{Name: targetName(addr), IP: addr.IP})
 		}
 	}
 
-	// Probe each pod's health endpoint
-	timeoutDuration := time.Duration(timeout) * time.Millisecond
-	for i := range pods {
-		url := fmt.Sprintf("http://%s:%d%s", pods[i].IP, port, healthPath)
-		pods[i].Healthy = probeHealth(ctx, p.httpClient, url, timeoutDuration)
-	}
-
 	return pods, nil
+}
+
+func targetName(addr corev1.EndpointAddress) string {
+	if addr.TargetRef != nil {
+		return addr.TargetRef.Name
+	}
+	return ""
 }
 
 // probeHealth makes an HTTP GET request and returns true if the response status is 2xx.

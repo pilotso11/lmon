@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -15,6 +16,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+
+	"lmon/monitors"
 )
 
 // testServerPort returns the port of an httptest server.
@@ -180,4 +183,43 @@ func TestK8sProvider_GetPodHealth_APIError(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "get endpoints for")
 	assert.Contains(t, err.Error(), "api unavailable")
+}
+
+func TestK8sProvider_GetPodHealth_NotReadyAddressesUnhealthy(t *testing.T) {
+	var probes atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		probes.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	notReady := make([]corev1.EndpointAddress, 0, 4)
+	for i := 2; i <= 5; i++ {
+		// Same IP as the healthy pod, so a probe would succeed: they must not be probed.
+		notReady = append(notReady, corev1.EndpointAddress{IP: "127.0.0.1", TargetRef: &corev1.ObjectReference{Name: fmt.Sprintf("pod-%d", i)}})
+	}
+	endpoints := &corev1.Endpoints{
+		ObjectMeta: metav1.ObjectMeta{Name: "my-svc", Namespace: "default"},
+		Subsets: []corev1.EndpointSubset{{
+			Addresses:         []corev1.EndpointAddress{{IP: "127.0.0.1", TargetRef: &corev1.ObjectReference{Name: "pod-1"}}},
+			NotReadyAddresses: notReady,
+		}},
+	}
+	provider := NewK8sProvider(fake.NewSimpleClientset(endpoints))
+
+	pods, err := provider.GetPodHealth(t.Context(), "default", "my-svc", testServerPort(t, srv), "/healthz", 5000)
+	require.NoError(t, err)
+	require.Len(t, pods, 5)
+	healthy := 0
+	for _, p := range pods {
+		if p.Healthy {
+			healthy++
+		}
+	}
+	assert.Equal(t, 1, healthy)
+	assert.Equal(t, int32(1), probes.Load(), "not-ready addresses are not probed")
+
+	result := NewMonitor("svc", "default", "my-svc", testServerPort(t, srv), "/healthz", 80, 5000, "", 0, provider).Check(t.Context())
+	assert.Equal(t, monitors.RAGRed, result.Status)
+	assert.Equal(t, "1/5 healthy (20%)", result.Value)
 }
