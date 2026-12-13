@@ -30,6 +30,9 @@ spec:
                   fieldPath: spec.nodeName
             - name: LMON_CONFIG_FILE
               value: /etc/lmon/config.yaml
+            # gopsutil reads CPU and memory from HOST_PROC instead of the container's /proc.
+            - name: HOST_PROC
+              value: /host/proc
           ports:
             - containerPort: 8080
               name: http
@@ -42,7 +45,7 @@ spec:
               mountPath: /hostroot
               readOnly: true
             - name: proc
-              mountPath: /proc
+              mountPath: /host/proc
               readOnly: true
           resources:
             requests:

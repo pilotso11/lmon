@@ -87,7 +87,7 @@ kubectl apply -f deploy/kubernetes/configmap-node.yaml
 The default node config monitors:
 - `/hostroot` (the host's root filesystem, mounted read-only)
 - `/hostroot/var` (the host's /var partition)
-- CPU and memory (from `/proc/stat` and `/proc/meminfo`, which report host-wide values)
+- CPU and memory (from the host `/proc`, mounted read-only at `/host/proc` and read through `HOST_PROC`)
 
 **Aggregator config** — Kubernetes-native monitors and node discovery:
 
@@ -220,6 +220,7 @@ kubectl apply -f deploy/kubernetes/daemonset.yaml
 The DaemonSet:
 - Runs one pod per node (including control plane nodes via toleration)
 - Mounts the host root filesystem at `/hostroot` (read-only)
+- Mounts the host `/proc` at `/host/proc` (read-only) and sets `HOST_PROC=/host/proc` for CPU and memory metrics
 - Exposes port 8080 for metrics scraping
 
 Verify nodes are running:
