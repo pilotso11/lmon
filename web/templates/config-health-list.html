@@ -194,6 +194,20 @@
             </div>
         </div>
 
+        <!-- Maintenance Window (optional) -->
+        <div class="row align-items-center mb-2">
+            <label class="col-sm-4 col-form-label">Maintenance Window</label>
+            <div class="col-sm-8">
+                <div class="input-group">
+                    <input type="text" class="form-control" id="monitor-maint-cron"
+                           placeholder="e.g. 0 */4 * * *" aria-label="Cron expression for maintenance window" />
+                    <input type="number" class="form-control" id="monitor-maint-duration"
+                           min="1" placeholder="Duration (s)" aria-label="Maintenance duration in seconds" />
+                </div>
+                <small class="form-text text-muted">Optional: pause monitoring on a cron schedule</small>
+            </div>
+        </div>
+
         <!-- Icon Field -->
         <div class="row align-items-center mb-2">
             <label for="monitor-icon-dropdown" class="col-sm-4 col-form-label"
@@ -255,6 +269,8 @@
                     data-icon="{{ $health.Icon }}"
                     data-restart-containers="{{ $health.RestartContainers }}"
                     data-alert-threshold="{{ $health.AlertThreshold }}"
+                    data-maint-cron="{{ $health.Maintenance.Cron }}"
+                    data-maint-duration="{{ if $health.Maintenance.Cron }}{{ $health.Maintenance.Duration }}{{ end }}"
                     title="Edit"
                     aria-label="Edit health check {{ $id }} ({{ $health.URL }})"
                 >
@@ -273,6 +289,11 @@
                     <i class="bi bi-trash" aria-hidden="true"></i>
                 </button>
             </div>
+            {{ if $health.Maintenance.Cron }}
+            <div class="config-item-maint">
+                <span class="badge bg-info">Maint: {{ $health.Maintenance.Cron }} ({{ $health.Maintenance.Duration }}s)</span>
+            </div>
+            {{ end }}
         </div>
         {{ end }} {{ else }}
         <div class="text-center text-muted">No health checks configured.</div>
@@ -312,6 +333,8 @@
                     data-amber-threshold="{{ $ping.AmberThreshold }}"
                     data-icon="{{ $ping.Icon }}"
                     data-alert-threshold="{{ $ping.AlertThreshold }}"
+                    data-maint-cron="{{ $ping.Maintenance.Cron }}"
+                    data-maint-duration="{{ if $ping.Maintenance.Cron }}{{ $ping.Maintenance.Duration }}{{ end }}"
                     title="Edit"
                     aria-label="Edit ping monitor {{ $id }} ({{ $ping.Address }})"
                 >
@@ -330,6 +353,11 @@
                     <i class="bi bi-trash" aria-hidden="true"></i>
                 </button>
             </div>
+            {{ if $ping.Maintenance.Cron }}
+            <div class="config-item-maint">
+                <span class="badge bg-info">Maint: {{ $ping.Maintenance.Cron }} ({{ $ping.Maintenance.Duration }}s)</span>
+            </div>
+            {{ end }}
         </div>
         {{ end }} {{ else }}
         <div class="text-center text-muted">No ping monitors configured.</div>
