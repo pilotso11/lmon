@@ -64,8 +64,8 @@ type MockMonitor struct {
 // NewMockMonitor creates a new MockMonitor with the given name and group.
 func NewMockMonitor(name string, group string) *MockMonitor {
 	return &MockMonitor{
-		name:  name,
-		group: group,
+		name:           name,
+		group:          group,
 		alertThreshold: 1, // Default alert threshold
 	}
 }
@@ -74,10 +74,10 @@ func NewMockMonitor(name string, group string) *MockMonitor {
 // Each call increments the Checks counter.
 func (m *MockMonitor) Check(_ context.Context) Result {
 	m.Checks.Inc()
-	
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	
+
 	if len(m.status) > 0 {
 		rag := m.status[0].Rag
 		msg := m.status[0].Msg

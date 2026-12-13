@@ -12,10 +12,13 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
 
 	"lmon/config"
+	"lmon/db"
 	"lmon/monitors"
+	"lmon/monitors/k8scnpg"
 )
 
 // TestNewServerWithContext_Smoke verifies that the server can be created, started, and stopped without panicking.
@@ -481,7 +484,7 @@ func TestPingMonitorStatusTransitionsAndWebhook(t *testing.T) {
 	// No new webhook for Amber -> Red transition (both are failures)
 	// The last webhook message should still be "Amber"
 	assert.Contains(t, hook.LastMessage.Load(), "Amber", "webhook should still contain last Amber message")
-	
+
 	// Recovery to Green should trigger a webhook
 	s.mapper.Impls.Ping.ResponseMs.Store(50)
 	s.mapper.Impls.Ping.Err.Store(nil)
@@ -490,7 +493,7 @@ func TestPingMonitorStatusTransitionsAndWebhook(t *testing.T) {
 	stats = map[string]monitors.Result{}
 	_ = json.Unmarshal([]byte(body), &stats)
 	assert.Equal(t, monitors.RAGGreen.String(), stats["ping_"+id].Status.String(), "should see green status")
-	
+
 	assert.Eventually(t, func() bool {
 		return hook.LastMessage.Load() != "" &&
 			strings.Contains(hook.LastMessage.Load(), "Green")
@@ -550,6 +553,102 @@ func TestHandleGetConfig(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Contains(t, config, "Monitoring")
 	assert.Contains(t, config, "Web")
+}
+
+// TestHandleGetConfigRedactsDatabaseURL verifies that the database URL is redacted in config responses.
+func TestHandleGetConfigRedactsDatabaseURL(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.config.Database.URL = "postgres://user:secret@host:5432/db"
+	s.Start(ctx)
+	defer s.Stop()
+
+	r, body := GetTestRequest(ctx, t, s, "/api/config")
+	assert.Equal(t, http.StatusOK, r.StatusCode)
+	assert.NotContains(t, body, "secret", "database URL should be redacted")
+	assert.NotContains(t, body, "postgres://", "database URL should be redacted")
+	assert.Contains(t, body, "***")
+}
+
+// TestWebhookURLRedacted verifies the webhook URL, a secret for Slack, is not returned by the API or the config page.
+func TestWebhookURLRedacted(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.config.Webhook = config.WebhookConfig{Enabled: true, URL: "https://hooks.slack.com/services/T000/B000/secret"}
+	s.Start(ctx)
+	defer s.Stop()
+
+	for _, path := range []string{"/api/config", "/config"} {
+		r, body := GetTestRequest(ctx, t, s, path)
+		assert.Equal(t, http.StatusOK, r.StatusCode, path)
+		assert.NotContains(t, body, "hooks.slack.com", "%s must not expose the webhook URL", path)
+	}
+
+	var cfg config.Config
+	_, body := GetTestRequest(ctx, t, s, "/api/config")
+	require.NoError(t, json.Unmarshal([]byte(body), &cfg))
+	assert.Equal(t, redactedValue, cfg.Webhook.URL)
+}
+
+// TestWebhookUpdateKeepsURLWhenRedacted verifies that posting the placeholder back, as the
+// config page does when only enabling or disabling, keeps the stored URL.
+func TestWebhookUpdateKeepsURLWhenRedacted(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.Start(ctx)
+	defer s.Stop()
+
+	real := "https://hooks.slack.com/services/T000/B000/secret"
+	resp, _ := PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: true, URL: real})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	resp, _ = PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: false, URL: redactedValue})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, config.WebhookConfig{Enabled: false, URL: real}, s.config.Webhook)
+	reloaded, err := s.loader.Load()
+	require.NoError(t, err)
+	assert.Equal(t, real, reloaded.Webhook.URL, "saved file keeps the real URL")
+
+	// The config page leaves the field empty, so an empty URL also means "keep".
+	resp, _ = PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: true, URL: ""})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, config.WebhookConfig{Enabled: true, URL: real}, s.config.Webhook)
+
+	// A new URL still replaces the stored one.
+	resp, _ = PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: true, URL: "https://example.com/new"})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "https://example.com/new", s.config.Webhook.URL)
+}
+
+// TestWebhookInputNotPrefilled verifies the config page leaves the URL field empty and hints
+// that a URL is stored, so pasting a new URL cannot be mixed with a placeholder.
+func TestWebhookInputNotPrefilled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.config.Webhook = config.WebhookConfig{Enabled: true, URL: "https://hooks.slack.com/services/T000/B000/secret"}
+	s.Start(ctx)
+	defer s.Stop()
+
+	_, body := GetTestRequest(ctx, t, s, "/config")
+	input := body[strings.Index(body, `id="webhook-url-inline"`):]
+	input = input[:strings.Index(input, "/>")]
+	assert.Contains(t, input, `value=""`)
+	assert.Contains(t, input, `placeholder="unchanged (hidden)"`)
+	assert.NotContains(t, input, redactedValue)
+	assert.NotContains(t, input, "required", "an empty field keeps the stored URL")
+
+	s.mu.Lock()
+	s.config.Webhook = config.WebhookConfig{}
+	s.mu.Unlock()
+	_, body = GetTestRequest(ctx, t, s, "/config")
+	input = body[strings.Index(body, `id="webhook-url-inline"`):]
+	input = input[:strings.Index(input, "/>")]
+	assert.Contains(t, input, `placeholder="Webhook URL"`)
+	assert.Contains(t, input, "required", "a URL is needed when none is stored")
 }
 
 // TestWriteJson tests the writeJson function with various data types and error conditions
@@ -855,4 +954,429 @@ func TestSetConfig(t *testing.T) {
 		err := s.SetConfig(ctx, cfg)
 		assert.Error(t, err, "should fail with missing amber threshold")
 	})
+
+	t.Run("success_with_k8s_monitors", func(t *testing.T) {
+		s.config.Kubernetes.Enabled = true
+		cfg := config.MonitoringConfig{
+			Interval: 30,
+			System: config.SystemConfig{
+				CPU:    config.SystemItem{Threshold: 80},
+				Memory: config.SystemItem{Threshold: 85},
+			},
+			K8sEvents: map[string]config.K8sEventsConfig{
+				"pod-events": {Namespaces: "default", Threshold: 5, Window: 300},
+			},
+			K8sNodes: map[string]config.K8sNodesConfig{
+				"cluster": {Icon: "server"},
+			},
+			K8sService: map[string]config.K8sServiceConfig{
+				"api": {Service: "api-svc", Namespace: "default", Threshold: 80, Port: 8080},
+			},
+			K8sCNPG: map[string]config.K8sCNPGConfig{
+				"databases": {Namespaces: "default"},
+			},
+		}
+
+		err := s.SetConfig(ctx, cfg)
+		assert.NoError(t, err)
+
+		assert.Eventually(t, func() bool {
+			results := s.monitor.Results()
+			_, okEvents := results["k8sevents_pod-events"]
+			_, okNodes := results["k8snodes_cluster"]
+			_, okSvc := results["k8sservice_api"]
+			_, okCNPG := results["k8scnpg_databases"]
+			return okEvents && okNodes && okSvc && okCNPG
+		}, 500*time.Millisecond, 10*time.Millisecond, "k8s monitors should appear in results")
+	})
+
+	t.Run("k8s_monitors_skipped_when_disabled", func(t *testing.T) {
+		s.config.Kubernetes.Enabled = false
+		cfg := config.MonitoringConfig{
+			Interval: 30,
+			System: config.SystemConfig{
+				CPU:    config.SystemItem{Threshold: 80},
+				Memory: config.SystemItem{Threshold: 85},
+			},
+			K8sEvents: map[string]config.K8sEventsConfig{
+				"should-not-exist": {Namespaces: "default", Threshold: 5},
+			},
+		}
+
+		err := s.SetConfig(ctx, cfg)
+		assert.NoError(t, err)
+
+		time.Sleep(50 * time.Millisecond)
+		results := s.monitor.Results()
+		_, exists := results["k8sevents_should-not-exist"]
+		assert.False(t, exists, "k8s monitor should not be added when kubernetes is disabled")
+	})
+}
+
+// TestAddK8sEventsMonitor verifies adding a K8s events monitor via the API.
+func TestAddK8sEventsMonitor(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.config.Kubernetes.Enabled = true
+	s.Start(ctx)
+
+	data := config.K8sEventsConfig{
+		Namespaces:     "default",
+		Threshold:      5,
+		Window:         300,
+		Icon:           "zap",
+		AlertThreshold: 1,
+	}
+	id := "test-events"
+	resp, body := PostTestRequest(ctx, t, s, "/api/config/k8sevents/"+id, data)
+	assert.Equal(t, http.StatusOK, resp.StatusCode, "status code")
+	assert.Equal(t, "OK\n", body)
+
+	cfg, ok := s.config.Monitoring.K8sEvents[id]
+	assert.True(t, ok, "k8sevents entry exists")
+	assert.Equal(t, data.Namespaces, cfg.Namespaces)
+	assert.Equal(t, data.Threshold, cfg.Threshold)
+}
+
+// TestDeleteK8sEventsMonitor verifies deleting a K8s events monitor via the API.
+func TestDeleteK8sEventsMonitor(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.config.Kubernetes.Enabled = true
+	s.Start(ctx)
+
+	data := config.K8sEventsConfig{Namespaces: "default", Threshold: 5}
+	id := "test-events"
+	resp, _ := PostTestRequest(ctx, t, s, "/api/config/k8sevents/"+id, data)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+	resp, body := DeleteTestRequest(ctx, t, s, "/api/config/k8sevents/"+id)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "OK\n", body)
+	assert.Equal(t, 0, len(s.config.Monitoring.K8sEvents))
+}
+
+// TestAddK8sNodesMonitor verifies adding a K8s nodes monitor via the API.
+func TestAddK8sNodesMonitor(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.config.Kubernetes.Enabled = true
+	s.Start(ctx)
+
+	data := config.K8sNodesConfig{
+		Icon:           "server",
+		AlertThreshold: 2,
+	}
+	id := "test-nodes"
+	resp, body := PostTestRequest(ctx, t, s, "/api/config/k8snodes/"+id, data)
+	assert.Equal(t, http.StatusOK, resp.StatusCode, "status code")
+	assert.Equal(t, "OK\n", body)
+
+	cfg, ok := s.config.Monitoring.K8sNodes[id]
+	assert.True(t, ok, "k8snodes entry exists")
+	assert.Equal(t, data, cfg, "k8snodes entry applied")
+}
+
+// TestDeleteK8sNodesMonitor verifies deleting a K8s nodes monitor via the API.
+func TestDeleteK8sNodesMonitor(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.config.Kubernetes.Enabled = true
+	s.Start(ctx)
+
+	data := config.K8sNodesConfig{Icon: "server"}
+	id := "test-nodes"
+	resp, _ := PostTestRequest(ctx, t, s, "/api/config/k8snodes/"+id, data)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+	resp, body := DeleteTestRequest(ctx, t, s, "/api/config/k8snodes/"+id)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "OK\n", body)
+	assert.Equal(t, 0, len(s.config.Monitoring.K8sNodes))
+}
+
+// TestAddK8sServiceMonitor verifies adding a K8s service monitor via the API.
+func TestAddK8sServiceMonitor(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.config.Kubernetes.Enabled = true
+	s.Start(ctx)
+
+	data := config.K8sServiceConfig{
+		Namespace:      "default",
+		Service:        "api-svc",
+		HealthPath:     "/healthz",
+		Port:           8080,
+		Threshold:      80,
+		Icon:           "globe",
+		AlertThreshold: 1,
+	}
+	id := "test-service"
+	resp, body := PostTestRequest(ctx, t, s, "/api/config/k8sservice/"+id, data)
+	assert.Equal(t, http.StatusOK, resp.StatusCode, "status code")
+	assert.Equal(t, "OK\n", body)
+
+	cfg, ok := s.config.Monitoring.K8sService[id]
+	assert.True(t, ok, "k8sservice entry exists")
+	assert.Equal(t, data.Service, cfg.Service)
+	assert.Equal(t, data.Threshold, cfg.Threshold)
+}
+
+// TestDeleteK8sServiceMonitor verifies deleting a K8s service monitor via the API.
+func TestDeleteK8sServiceMonitor(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.config.Kubernetes.Enabled = true
+	s.Start(ctx)
+
+	data := config.K8sServiceConfig{Service: "svc", Threshold: 80}
+	id := "test-service"
+	resp, _ := PostTestRequest(ctx, t, s, "/api/config/k8sservice/"+id, data)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+	resp, body := DeleteTestRequest(ctx, t, s, "/api/config/k8sservice/"+id)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "OK\n", body)
+	assert.Equal(t, 0, len(s.config.Monitoring.K8sService))
+}
+
+// TestResultsToSnapshots verifies conversion from monitor results to DB snapshots.
+func TestResultsToSnapshots(t *testing.T) {
+	results := map[string]monitors.Result{
+		"disk_root": {
+			Status:      monitors.RAGGreen,
+			Value:       "42%",
+			Group:       "disk",
+			DisplayName: "Root",
+		},
+		"system_cpu": {
+			Status:      monitors.RAGAmber,
+			Value:       "85.5%",
+			Group:       "system",
+			DisplayName: "CPU",
+		},
+		"ping_test": {
+			Status:      monitors.RAGRed,
+			Value:       "timeout",
+			Group:       "ping",
+			DisplayName: "Test",
+		},
+	}
+
+	snapshots := resultsToSnapshots("test-node", results)
+	assert.Len(t, snapshots, 3)
+
+	// Build a map for easy lookup
+	byID := make(map[string]db.MonitorSnapshot)
+	for _, s := range snapshots {
+		byID[s.MonitorID] = s
+	}
+
+	assert.Equal(t, "test-node", byID["disk_root"].Node)
+	assert.Equal(t, "Green", byID["disk_root"].Status)
+	assert.Equal(t, "disk", byID["disk_root"].MonitorType)
+	assert.NotNil(t, byID["disk_root"].Value, "numeric value should be parsed")
+	assert.InDelta(t, 42.0, *byID["disk_root"].Value, 0.01)
+
+	assert.Equal(t, "Amber", byID["system_cpu"].Status)
+	assert.NotNil(t, byID["system_cpu"].Value)
+	assert.InDelta(t, 85.5, *byID["system_cpu"].Value, 0.01)
+
+	assert.Equal(t, "Red", byID["ping_test"].Status)
+	assert.Nil(t, byID["ping_test"].Value, "non-numeric value should be nil")
+	assert.Equal(t, "timeout", byID["ping_test"].Message)
+}
+
+// TestStartSnapshotWriterNilWriter verifies that startSnapshotWriter is a no-op with nil writer.
+func TestStartSnapshotWriterNilWriter(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+
+	// writer is nil by default, so this should not panic
+	assert.NotPanics(t, func() {
+		s.startSnapshotWriter(ctx)
+	})
+}
+
+// TestDeleteMonitorInvalidType verifies that deleting with an unknown type returns 400.
+func TestDeleteMonitorInvalidType(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.Start(ctx)
+
+	resp, _ := DeleteTestRequest(ctx, t, s, "/api/config/invalidtype/some-id")
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}
+
+// TestAddDockerMonitor verifies adding a Docker monitor via the API.
+func TestAddDockerMonitor(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.Start(ctx)
+
+	data := config.DockerConfig{
+		Containers:     "nginx,redis",
+		Threshold:      2,
+		Icon:           "box",
+		AlertThreshold: 1,
+	}
+	id := "test-docker"
+	resp, body := PostTestRequest(ctx, t, s, "/api/config/docker/"+id, data)
+	assert.Equal(t, http.StatusOK, resp.StatusCode, "status code")
+	assert.Equal(t, "OK\n", body)
+
+	cfg, ok := s.config.Monitoring.Docker[id]
+	assert.True(t, ok, "docker entry exists")
+	assert.Contains(t, cfg.Containers, "nginx")
+	assert.Contains(t, cfg.Containers, "redis")
+	assert.Equal(t, data.Threshold, cfg.Threshold)
+}
+
+// TestDeleteDockerMonitor verifies deleting a Docker monitor via the API.
+func TestDeleteDockerMonitor(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.Start(ctx)
+
+	data := config.DockerConfig{Containers: "nginx", Threshold: 1}
+	id := "test-docker"
+	resp, _ := PostTestRequest(ctx, t, s, "/api/config/docker/"+id, data)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+	resp, body := DeleteTestRequest(ctx, t, s, "/api/config/docker/"+id)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "OK\n", body)
+	assert.Equal(t, 0, len(s.config.Monitoring.Docker))
+}
+
+// TestAddK8sCNPGMonitor verifies adding a CNPG monitor via the API.
+func TestAddK8sCNPGMonitor(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.config.Kubernetes.Enabled = true
+	s.Start(ctx)
+
+	data := config.K8sCNPGConfig{
+		Namespaces:     "backstage,mailbot",
+		MaxBackupAge:   48,
+		Icon:           "database",
+		AlertThreshold: 2,
+	}
+	id := "databases"
+	resp, body := PostTestRequest(ctx, t, s, "/api/config/k8scnpg/"+id, data)
+	assert.Equal(t, http.StatusOK, resp.StatusCode, "status code")
+	assert.Equal(t, "OK\n", body)
+
+	cfg, ok := s.config.Monitoring.K8sCNPG[id]
+	assert.True(t, ok, "k8scnpg entry exists")
+	assert.Equal(t, data, cfg, "k8scnpg entry applied")
+
+	reloaded, err := s.loader.Load()
+	require.NoError(t, err)
+	assert.Equal(t, data, reloaded.Monitoring.K8sCNPG[id], "k8scnpg entry saved to disk")
+}
+
+// TestAddK8sCNPGMonitorK8sDisabled verifies CNPG monitors require kubernetes.enabled.
+func TestAddK8sCNPGMonitorK8sDisabled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.Start(ctx)
+
+	resp, _ := PostTestRequest(ctx, t, s, "/api/config/k8scnpg/databases", config.K8sCNPGConfig{})
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}
+
+// TestDeleteK8sCNPGMonitor verifies deleting a CNPG monitor via the API.
+func TestDeleteK8sCNPGMonitor(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.config.Kubernetes.Enabled = true
+	s.Start(ctx)
+
+	id := "databases"
+	resp, _ := PostTestRequest(ctx, t, s, "/api/config/k8scnpg/"+id, config.K8sCNPGConfig{})
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+	resp, body := DeleteTestRequest(ctx, t, s, "/api/config/k8scnpg/"+id)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "OK\n", body)
+	assert.Equal(t, 0, len(s.config.Monitoring.K8sCNPG))
+}
+
+// TestK8sCNPGOnDashboard verifies CNPG results are rendered in their own card.
+func TestK8sCNPGOnDashboard(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.config.Kubernetes.Enabled = true
+	s.mapper.Impls.K8sCNPG.(*k8scnpg.MockProvider).SetClusters([]k8scnpg.ClusterStatus{
+		{Namespace: "backstage", Name: "backstage-db", Phase: k8scnpg.HealthyPhase, Instances: 2, ReadyInstances: 1, CreatedAt: time.Now()},
+	})
+	s.Start(ctx)
+
+	resp, _ := PostTestRequest(ctx, t, s, "/api/config/k8scnpg/databases", config.K8sCNPGConfig{})
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+	assert.Eventually(t, func() bool {
+		_, body := GetTestRequest(ctx, t, s, "/")
+		return strings.Contains(body, `id="k8scnpg-items"`) && strings.Contains(body, "backstage/backstage-db: 1/2 ready")
+	}, time.Second, 20*time.Millisecond)
+}
+
+// TestAddK8sCNPGMonitorDocumentedKeys verifies the snake_case keys used in docs and YAML are accepted over the API.
+func TestAddK8sCNPGMonitorDocumentedKeys(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.config.Kubernetes.Enabled = true
+	s.Start(ctx)
+
+	body := map[string]any{
+		"namespaces":     "backstage",
+		"max_backup_age": 48,
+		"icon":           "server",
+		"alertthreshold": 3,
+	}
+	resp, _ := PostTestRequest(ctx, t, s, "/api/config/k8scnpg/databases", body)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, config.K8sCNPGConfig{
+		Namespaces:     "backstage",
+		MaxBackupAge:   48,
+		Icon:           "server",
+		AlertThreshold: 3,
+	}, s.config.Monitoring.K8sCNPG["databases"])
+}
+
+// TestWebhookURLChangeRejectedWhenSetByEnv verifies the API refuses a new URL while
+// LMON_WEBHOOK_URL controls it, since Save would not keep the change.
+func TestWebhookURLChangeRejectedWhenSetByEnv(t *testing.T) {
+	t.Setenv("LMON_WEBHOOK_URL", "https://hooks.slack.com/services/T000/B000/env")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.config.Webhook = config.WebhookConfig{Enabled: true, URL: "https://hooks.slack.com/services/T000/B000/env"}
+	s.Start(ctx)
+	defer s.Stop()
+
+	resp, _ := PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: true, URL: "https://example.com/new"})
+	assert.Equal(t, http.StatusConflict, resp.StatusCode)
+	assert.Equal(t, "https://hooks.slack.com/services/T000/B000/env", s.config.Webhook.URL)
+
+	// Enabling or disabling still works.
+	resp, _ = PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: false})
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.False(t, s.config.Webhook.Enabled)
 }

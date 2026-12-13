@@ -5,17 +5,41 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 
 	"github.com/robfig/cron/v3"
 	"github.com/spf13/viper"
 )
 
+// Mode represents the operating mode of the lmon instance.
+type Mode string
+
+const (
+	ModeNode       Mode = "node"
+	ModeAggregator Mode = "aggregator"
+)
+
+// ResolveMode reads the LMON_MODE environment variable and returns the operating mode.
+// Defaults to ModeNode if not set or unrecognized.
+func ResolveMode() Mode {
+	m := os.Getenv("LMON_MODE")
+	switch Mode(m) {
+	case ModeAggregator:
+		return ModeAggregator
+	default:
+		return ModeNode
+	}
+}
+
 // Config represents the application configuration
 type Config struct {
 	Web        WebConfig
 	Monitoring MonitoringConfig
 	Webhook    WebhookConfig
+	Kubernetes KubernetesConfig
+	Aggregator AggregatorConfig
+	Database   DatabaseConfig
 }
 
 func SanitiseName(name string) (string, bool) {
@@ -36,13 +60,17 @@ type WebConfig struct {
 
 // MonitoringConfig represents the monitoring configuration
 type MonitoringConfig struct {
-	Interval                  int
-	Disk                      map[string]DiskConfig
-	System                    SystemConfig
-	Healthcheck               map[string]HealthcheckConfig
-	Ping                      map[string]PingConfig
-	Docker                    map[string]DockerConfig
-	AllowedRestartContainers  []string // Global whitelist of container names/IDs allowed for restart operations
+	Interval                 int
+	Disk                     map[string]DiskConfig
+	System                   SystemConfig
+	Healthcheck              map[string]HealthcheckConfig
+	Ping                     map[string]PingConfig
+	Docker                   map[string]DockerConfig
+	K8sEvents                map[string]K8sEventsConfig  `mapstructure:"k8sevents"`
+	K8sNodes                 map[string]K8sNodesConfig   `mapstructure:"k8snodes"`
+	K8sService               map[string]K8sServiceConfig `mapstructure:"k8sservice"`
+	K8sCNPG                  map[string]K8sCNPGConfig    `mapstructure:"k8scnpg"`
+	AllowedRestartContainers []string                    // Global whitelist of container names/IDs allowed for restart operations
 }
 
 // DiskConfig represents disk monitoring configuration.
@@ -92,8 +120,8 @@ type PingConfig struct {
 
 // DockerConfig represents Docker container monitoring configuration
 type DockerConfig struct {
-	Containers     string            // Space or comma-separated list of container names/IDs
-	Threshold      int               // Max restart count threshold before alerting
+	Containers     string // Space or comma-separated list of container names/IDs
+	Threshold      int    // Max restart count threshold before alerting
 	Icon           string
 	AlertThreshold int               // Number of consecutive failures before triggering alert (default: 1)
 	Maintenance    MaintenanceConfig // Optional scheduled maintenance window
@@ -136,6 +164,69 @@ func ValidateMaintenanceConfig(mc MaintenanceConfig) error {
 type WebhookConfig struct {
 	Enabled bool
 	URL     string
+}
+
+// KubernetesConfig represents Kubernetes integration configuration
+type KubernetesConfig struct {
+	Enabled    bool
+	InCluster  bool `mapstructure:"in_cluster"`
+	Kubeconfig string
+	Namespace  string
+}
+
+// AggregatorConfig represents aggregator mode configuration
+type AggregatorConfig struct {
+	NodeLabel       string `mapstructure:"node_label"`
+	NodePort        int    `mapstructure:"node_port"`
+	NodeMetricsPath string `mapstructure:"node_metrics_path"`
+	ScrapeInterval  int    `mapstructure:"scrape_interval"`
+}
+
+// DatabaseConfig represents optional PostgreSQL metrics recording configuration
+type DatabaseConfig struct {
+	URL             string
+	RetentionDays   int `mapstructure:"retention_days"`
+	BatchSize       int `mapstructure:"batch_size"`
+	WriteInterval   int `mapstructure:"write_interval"`   // seconds between DB writes, 0 = every check
+	PruneInterval   int `mapstructure:"prune_interval"`   // minutes between prune runs, default 60
+	CompactAfter    int `mapstructure:"compact_after"`    // minutes of full-res data to keep (default: 180 = 3h)
+	CompactInterval int `mapstructure:"compact_interval"` // target bucket size in minutes for compaction (default: 15)
+}
+
+// K8sEventsConfig represents Kubernetes events monitoring configuration
+type K8sEventsConfig struct {
+	Namespaces     string
+	Threshold      int
+	Window         int
+	Icon           string
+	AlertThreshold int
+}
+
+// K8sNodesConfig represents Kubernetes nodes monitoring configuration
+type K8sNodesConfig struct {
+	Icon           string
+	AlertThreshold int
+}
+
+// K8sServiceConfig represents Kubernetes service pod health monitoring configuration
+type K8sServiceConfig struct {
+	Namespace      string
+	Service        string
+	HealthPath     string `mapstructure:"health_path"`
+	Port           int
+	Threshold      int // % healthy pods for green
+	Timeout        int
+	Icon           string
+	AlertThreshold int
+}
+
+// K8sCNPGConfig represents CloudNativePG cluster monitoring configuration
+// The json tags match the YAML keys so the API accepts the documented names.
+type K8sCNPGConfig struct {
+	Namespaces     string `json:"namespaces"`                                   // Comma-separated; empty means all namespaces
+	MaxBackupAge   int    `json:"max_backup_age" mapstructure:"max_backup_age"` // Hours; 0 uses the default (36), negative disables the check
+	Icon           string `json:"icon"`
+	AlertThreshold int    `json:"alertthreshold"`
 }
 
 type Loader struct {
@@ -200,6 +291,12 @@ func NewLoader(cfgFilename string, paths []string) *Loader {
 }
 
 func (l *Loader) init() {
+	l.initWithoutEnv()
+	l.bindEnv()
+}
+
+// initWithoutEnv sets up config paths and defaults.
+func (l *Loader) initWithoutEnv() {
 	// Set up Viper
 
 	l.v.SetConfigType(l.cfgType)
@@ -210,13 +307,34 @@ func (l *Loader) init() {
 		l.v.AddConfigPath(path)
 	}
 
-	// Set environment variable prefix
+	// Set defualts
+	l.setDefaults()
+}
+
+// bindEnv makes LMON_* environment variables override config values.
+func (l *Loader) bindEnv() {
 	l.v.SetEnvPrefix("LMON")
 	l.v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	l.v.AutomaticEnv()
+	// AutomaticEnv only applies to keys viper already knows, so these sections
+	// would ignore env vars when the file does not have them. Bind each key
+	// instead of setting defaults, so saved files stay clean.
+	bindEnvKeys(l.v, "kubernetes", KubernetesConfig{})
+	bindEnvKeys(l.v, "aggregator", AggregatorConfig{})
+	bindEnvKeys(l.v, "database", DatabaseConfig{})
+}
 
-	// Set defualts
-	l.setDefaults()
+// bindEnvKeys binds an env var for every field of section, using the same
+// key names that Unmarshal uses.
+func bindEnvKeys(v *viper.Viper, section string, fields any) {
+	t := reflect.TypeOf(fields)
+	for i := range t.NumField() {
+		key := t.Field(i).Tag.Get("mapstructure")
+		if key == "" {
+			key = strings.ToLower(t.Field(i).Name)
+		}
+		_ = v.BindEnv(section + "." + key) // only fails when no key is given
+	}
 }
 
 // Load loads the configuration from file and environment variables
@@ -251,8 +369,71 @@ func (l *Loader) Load() (*Config, error) {
 	if config.Monitoring.Docker == nil {
 		config.Monitoring.Docker = make(map[string]DockerConfig)
 	}
+	if config.Monitoring.K8sEvents == nil {
+		config.Monitoring.K8sEvents = make(map[string]K8sEventsConfig)
+	}
+	if config.Monitoring.K8sNodes == nil {
+		config.Monitoring.K8sNodes = make(map[string]K8sNodesConfig)
+	}
+	if config.Monitoring.K8sService == nil {
+		config.Monitoring.K8sService = make(map[string]K8sServiceConfig)
+	}
+	if config.Monitoring.K8sCNPG == nil {
+		config.Monitoring.K8sCNPG = make(map[string]K8sCNPGConfig)
+	}
+
+	// Apply defaults for new config sections (not via viper to avoid polluting saved files)
+	applyKubernetesDefaults(&config.Kubernetes, l.v)
+	applyAggregatorDefaults(&config.Aggregator)
+	applyDatabaseDefaults(&config.Database)
 
 	return &config, nil
+}
+
+func applyKubernetesDefaults(cfg *KubernetesConfig, v *viper.Viper) {
+	// InCluster defaults to true only when neither in_cluster nor kubeconfig was explicitly set
+	if !v.IsSet("kubernetes.in_cluster") && cfg.Kubeconfig == "" {
+		cfg.InCluster = true
+	}
+}
+
+func applyAggregatorDefaults(cfg *AggregatorConfig) {
+	// An empty selector would match every pod in the cluster; this one matches
+	// the shipped DaemonSet.
+	if cfg.NodeLabel == "" {
+		cfg.NodeLabel = "app.kubernetes.io/name=lmon-node"
+	}
+	if cfg.NodePort == 0 {
+		cfg.NodePort = 8080
+	}
+	if cfg.NodeMetricsPath == "" {
+		cfg.NodeMetricsPath = "/metrics"
+	}
+	if cfg.ScrapeInterval <= 0 {
+		cfg.ScrapeInterval = 30
+	}
+}
+
+func applyDatabaseDefaults(cfg *DatabaseConfig) {
+	if cfg.RetentionDays <= 0 {
+		cfg.RetentionDays = 7
+	}
+	if cfg.BatchSize <= 0 {
+		cfg.BatchSize = 1000
+	}
+	// WriteInterval 0 means "every check" - valid default; only fix negative
+	if cfg.WriteInterval < 0 {
+		cfg.WriteInterval = 0
+	}
+	if cfg.PruneInterval <= 0 {
+		cfg.PruneInterval = 60
+	}
+	if cfg.CompactAfter <= 0 {
+		cfg.CompactAfter = 180
+	}
+	if cfg.CompactInterval <= 0 {
+		cfg.CompactInterval = 15
+	}
 }
 
 func (l *Loader) setDefaults() {
@@ -272,9 +453,19 @@ func (l *Loader) setDefaults() {
 
 // Save saves the configuration to a file
 func (l *Loader) Save(config *Config) error {
-	// create a new viper clearing the disk and healthcheck maps
+	// Write from a fresh viper without env bindings: viper writes bound env
+	// values into the file, and LMON_DATABASE_URL and LMON_WEBHOOK_URL hold secrets.
+	fileWebhookURL, err := l.fileValue("webhook.url")
+	if err != nil {
+		return err
+	}
+	fileDatabaseURL, err := l.fileValue("database.url")
+	if err != nil {
+		return err
+	}
 	l.v = viper.New()
-	l.init()
+	l.initWithoutEnv()
+	defer l.bindEnv()
 
 	l.v.Set("web.host", config.Web.Host)
 	l.v.Set("web.port", config.Web.Port)
@@ -305,7 +496,14 @@ func (l *Loader) Save(config *Config) error {
 	}
 
 	l.v.Set("webhook.enabled", config.Webhook.Enabled)
-	l.v.Set("webhook.url", config.Webhook.URL)
+	// A webhook URL is a credential, so one from the environment stays out of the file.
+	// Keep the file's own URL so the env value doesn't replace it with the default.
+	if os.Getenv("LMON_WEBHOOK_URL") == "" {
+		l.v.Set("webhook.url", config.Webhook.URL)
+	} else {
+		// Without this the default test URL would be written when the file has none.
+		l.v.Set("webhook.url", fileWebhookURL)
+	}
 
 	for name, disk := range config.Monitoring.Disk {
 		l.v.Set(fmt.Sprintf("monitoring.disk.%s.path", name), disk.Path)
@@ -364,8 +562,10 @@ func (l *Loader) Save(config *Config) error {
 		l.saveMaintenance(fmt.Sprintf("monitoring.docker.%s", name), docker.Maintenance)
 	}
 
+	l.saveClusterSettings(config, fileDatabaseURL)
+
 	// overwrite the config file or create it if it doesn't exist
-	err := l.v.WriteConfig()
+	err = l.v.WriteConfig()
 	var configFileNotFoundError viper.ConfigFileNotFoundError
 	ok := errors.As(err, &configFileNotFoundError)
 	if err != nil && ok {
@@ -388,4 +588,119 @@ func (l *Loader) saveMaintenance(prefix string, mc MaintenanceConfig) {
 
 func (l *Loader) FilePath() string {
 	return l.v.ConfigFileUsed()
+}
+
+// saveK8sMonitors writes the Kubernetes monitor sections into viper.
+func (l *Loader) saveK8sMonitors(config *Config) {
+	for name, k8sEvents := range config.Monitoring.K8sEvents {
+		l.v.Set(fmt.Sprintf("monitoring.k8sevents.%s.namespaces", name), k8sEvents.Namespaces)
+		l.v.Set(fmt.Sprintf("monitoring.k8sevents.%s.threshold", name), k8sEvents.Threshold)
+		l.v.Set(fmt.Sprintf("monitoring.k8sevents.%s.window", name), k8sEvents.Window)
+		l.v.Set(fmt.Sprintf("monitoring.k8sevents.%s.icon", name), k8sEvents.Icon)
+		alertThreshold := k8sEvents.AlertThreshold
+		if alertThreshold <= 0 {
+			alertThreshold = 1
+		}
+		l.v.Set(fmt.Sprintf("monitoring.k8sevents.%s.alertthreshold", name), alertThreshold)
+	}
+
+	for name, k8sNodes := range config.Monitoring.K8sNodes {
+		l.v.Set(fmt.Sprintf("monitoring.k8snodes.%s.icon", name), k8sNodes.Icon)
+		alertThreshold := k8sNodes.AlertThreshold
+		if alertThreshold <= 0 {
+			alertThreshold = 1
+		}
+		l.v.Set(fmt.Sprintf("monitoring.k8snodes.%s.alertthreshold", name), alertThreshold)
+	}
+
+	for name, k8sSvc := range config.Monitoring.K8sService {
+		l.v.Set(fmt.Sprintf("monitoring.k8sservice.%s.namespace", name), k8sSvc.Namespace)
+		l.v.Set(fmt.Sprintf("monitoring.k8sservice.%s.service", name), k8sSvc.Service)
+		l.v.Set(fmt.Sprintf("monitoring.k8sservice.%s.health_path", name), k8sSvc.HealthPath)
+		l.v.Set(fmt.Sprintf("monitoring.k8sservice.%s.port", name), k8sSvc.Port)
+		l.v.Set(fmt.Sprintf("monitoring.k8sservice.%s.threshold", name), k8sSvc.Threshold)
+		l.v.Set(fmt.Sprintf("monitoring.k8sservice.%s.timeout", name), k8sSvc.Timeout)
+		l.v.Set(fmt.Sprintf("monitoring.k8sservice.%s.icon", name), k8sSvc.Icon)
+		alertThreshold := k8sSvc.AlertThreshold
+		if alertThreshold <= 0 {
+			alertThreshold = 1
+		}
+		l.v.Set(fmt.Sprintf("monitoring.k8sservice.%s.alertthreshold", name), alertThreshold)
+	}
+
+	for name, cnpg := range config.Monitoring.K8sCNPG {
+		l.v.Set(fmt.Sprintf("monitoring.k8scnpg.%s.namespaces", name), cnpg.Namespaces)
+		l.v.Set(fmt.Sprintf("monitoring.k8scnpg.%s.max_backup_age", name), cnpg.MaxBackupAge)
+		l.v.Set(fmt.Sprintf("monitoring.k8scnpg.%s.icon", name), cnpg.Icon)
+		alertThreshold := cnpg.AlertThreshold
+		if alertThreshold <= 0 {
+			alertThreshold = 1
+		}
+		l.v.Set(fmt.Sprintf("monitoring.k8scnpg.%s.alertthreshold", name), alertThreshold)
+	}
+}
+
+// saveClusterSettings writes the Kubernetes, aggregator, database and k8s
+// monitor sections into viper.
+func (l *Loader) saveClusterSettings(config *Config, fileDatabaseURL string) {
+	// Save Kubernetes config if enabled
+	if config.Kubernetes.Enabled {
+		l.v.Set("kubernetes.enabled", config.Kubernetes.Enabled)
+		l.v.Set("kubernetes.in_cluster", config.Kubernetes.InCluster)
+		if config.Kubernetes.Kubeconfig != "" {
+			l.v.Set("kubernetes.kubeconfig", config.Kubernetes.Kubeconfig)
+		}
+		if config.Kubernetes.Namespace != "" {
+			l.v.Set("kubernetes.namespace", config.Kubernetes.Namespace)
+		}
+	}
+
+	// Save Aggregator config only when it differs from the defaults, so that
+	// saved files are not filled with default values.
+	var aggregatorDefaults AggregatorConfig
+	applyAggregatorDefaults(&aggregatorDefaults)
+	if config.Aggregator != aggregatorDefaults {
+		l.v.Set("aggregator.node_label", config.Aggregator.NodeLabel)
+		l.v.Set("aggregator.node_port", config.Aggregator.NodePort)
+		l.v.Set("aggregator.node_metrics_path", config.Aggregator.NodeMetricsPath)
+		l.v.Set("aggregator.scrape_interval", config.Aggregator.ScrapeInterval)
+	}
+
+	// Save Database config if URL is set
+	if config.Database.URL != "" {
+		// A URL from the environment can hold a password, so keep it out of the file.
+		if os.Getenv("LMON_DATABASE_URL") == "" {
+			l.v.Set("database.url", config.Database.URL)
+		} else if fileDatabaseURL != "" {
+			l.v.Set("database.url", fileDatabaseURL)
+		}
+		l.v.Set("database.retention_days", config.Database.RetentionDays)
+		l.v.Set("database.batch_size", config.Database.BatchSize)
+		l.v.Set("database.write_interval", config.Database.WriteInterval)
+		l.v.Set("database.prune_interval", config.Database.PruneInterval)
+		l.v.Set("database.compact_after", config.Database.CompactAfter)
+		l.v.Set("database.compact_interval", config.Database.CompactInterval)
+	}
+
+	l.saveK8sMonitors(config)
+}
+
+// fileValue returns key as stored in the config file, ignoring env and
+// defaults. A missing file gives "". Any other read error is returned so Save
+// does not overwrite a file it could not read.
+func (l *Loader) fileValue(key string) (string, error) {
+	v := viper.New()
+	v.SetConfigType(l.cfgType)
+	v.SetConfigName(l.name)
+	for _, path := range l.paths {
+		v.AddConfigPath(path)
+	}
+	if err := v.ReadInConfig(); err != nil {
+		var notFound viper.ConfigFileNotFoundError
+		if errors.As(err, &notFound) {
+			return "", nil
+		}
+		return "", fmt.Errorf("read config before save: %w", err)
+	}
+	return v.GetString(key), nil
 }
