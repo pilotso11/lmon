@@ -3,6 +3,7 @@ package k8scnpg
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -147,7 +148,7 @@ func conditionFalse(obj map[string]any, condType string) (bool, string) {
 
 func podStatus(pod corev1.Pod) PodStatus {
 	ps := PodStatus{Name: pod.Name}
-	for _, cs := range pod.Status.ContainerStatuses {
+	for _, cs := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
 		ps.Restarts += int(cs.RestartCount)
 		if cs.State.Waiting != nil && cs.State.Waiting.Reason == "CrashLoopBackOff" {
 			ps.CrashLooping = true

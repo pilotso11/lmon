@@ -73,6 +73,11 @@ func makePod(namespace, name, cluster string, statuses ...corev1.ContainerStatus
 	}
 }
 
+func withInit(pod *corev1.Pod, statuses ...corev1.ContainerStatus) *corev1.Pod {
+	pod.Status.InitContainerStatuses = statuses
+	return pod
+}
+
 func newFakeDynamic(objects ...runtime.Object) *dynamicfake.FakeDynamicClient {
 	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 		clustersGVR: "ClusterList",
@@ -109,6 +114,11 @@ func TestK8sProvider_GetClusters(t *testing.T) {
 			}}),
 		makePod("mailbot", "mailbot-db-1", "mailbot-db",
 			corev1.ContainerStatus{Name: "postgres", RestartCount: 0}),
+		withInit(makePod("mailbot", "mailbot-db-2", "mailbot-db",
+			corev1.ContainerStatus{Name: "postgres", RestartCount: 1}),
+			corev1.ContainerStatus{Name: "bootstrap-controller", RestartCount: 4, State: corev1.ContainerState{
+				Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"},
+			}}),
 		// Pods without the cluster label are ignored.
 		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "backstage"}},
 	)
@@ -143,7 +153,10 @@ func TestK8sProvider_GetClusters(t *testing.T) {
 	assert.True(t, m.LastBackupFailed)
 	assert.Equal(t, "bucket not found", m.LastBackupMessage)
 	assert.True(t, m.LastBackupAt.IsZero(), "backup in another namespace must not count")
-	assert.Equal(t, []PodStatus{{Name: "mailbot-db-1"}}, m.Pods)
+	assert.ElementsMatch(t, []PodStatus{
+		{Name: "mailbot-db-1"},
+		{Name: "mailbot-db-2", Restarts: 5, CrashLooping: true},
+	}, m.Pods, "init container restarts and CrashLoopBackOff count")
 }
 
 func TestK8sProvider_GetClusters_Namespaces(t *testing.T) {

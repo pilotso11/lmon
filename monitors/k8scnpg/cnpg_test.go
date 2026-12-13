@@ -182,31 +182,54 @@ func TestCheckProviderError(t *testing.T) {
 	assert.Contains(t, result.Value, "forbidden")
 }
 
+// fakeClock lets restart-window tests move time forward.
+type fakeClock struct{ t time.Time }
+
+func (c *fakeClock) now() time.Time          { return c.t }
+func (c *fakeClock) advance(d time.Duration) { c.t = c.t.Add(d) }
+func withPods(c ClusterStatus, pods ...PodStatus) ClusterStatus {
+	c.Pods = pods
+	return c
+}
+
 func TestCheckPodRestarts(t *testing.T) {
 	cluster := healthyCluster("backstage", "backstage-db")
 	provider := NewMockProvider([]ClusterStatus{cluster}, nil)
 	m := NewMonitor("cnpg", "", 0, "", 0, provider)
+	clock := &fakeClock{t: time.Now()}
+	m.now = clock.now
 
 	// The first check only records the counts, even though a pod has restarted before.
 	result := m.Check(t.Context())
 	require.Equal(t, monitors.RAGGreen, result.Status, result.Value)
 
-	restarted := modified(cluster, func(c *ClusterStatus) {
-		c.Pods = []PodStatus{{Name: "backstage-db-1", Restarts: 0}, {Name: "backstage-db-2", Restarts: 4}}
-	})
-	provider.SetClusters([]ClusterStatus{restarted})
+	clock.advance(time.Minute)
+	provider.SetClusters([]ClusterStatus{withPods(cluster, PodStatus{Name: "backstage-db-1"}, PodStatus{Name: "backstage-db-2", Restarts: 4})})
 	result = m.Check(t.Context())
 	assert.Equal(t, monitors.RAGRed, result.Status)
-	assert.Equal(t, "backstage/backstage-db: pod backstage-db-2 restarted (3 -> 4)", result.Value)
+	assert.Equal(t, "backstage/backstage-db: pod backstage-db-2 restarted 1 times in last 15m", result.Value)
 
+	// The problem stays active inside the window so alertthreshold > 1 can still fire.
+	clock.advance(5 * time.Minute)
 	result = m.Check(t.Context())
-	assert.Equal(t, monitors.RAGGreen, result.Status, "no further restarts")
+	assert.Equal(t, monitors.RAGRed, result.Status, "still inside the window")
+
+	clock.advance(5 * time.Minute)
+	provider.SetClusters([]ClusterStatus{withPods(cluster, PodStatus{Name: "backstage-db-1"}, PodStatus{Name: "backstage-db-2", Restarts: 6})})
+	result = m.Check(t.Context())
+	assert.Equal(t, "backstage/backstage-db: pod backstage-db-2 restarted 3 times in last 15m", result.Value)
+
+	// 16 minutes after the first increase only the second one is in the window.
+	clock.advance(6 * time.Minute)
+	result = m.Check(t.Context())
+	assert.Equal(t, "backstage/backstage-db: pod backstage-db-2 restarted 2 times in last 15m", result.Value)
+
+	clock.advance(10 * time.Minute)
+	result = m.Check(t.Context())
+	assert.Equal(t, monitors.RAGGreen, result.Status, "window has passed: %s", result.Value)
 
 	// A replacement pod has no history, so it is only recorded.
-	replaced := modified(cluster, func(c *ClusterStatus) {
-		c.Pods = []PodStatus{{Name: "backstage-db-1", Restarts: 0}, {Name: "backstage-db-3", Restarts: 1}}
-	})
-	provider.SetClusters([]ClusterStatus{replaced})
+	provider.SetClusters([]ClusterStatus{withPods(cluster, PodStatus{Name: "backstage-db-1"}, PodStatus{Name: "backstage-db-3", Restarts: 1})})
 	result = m.Check(t.Context())
 	assert.Equal(t, monitors.RAGGreen, result.Status, result.Value)
 }
@@ -221,12 +244,10 @@ func TestCheckPodRestartsKeptAcrossProviderErrors(t *testing.T) {
 	require.Equal(t, monitors.RAGError, m.Check(t.Context()).Status)
 
 	provider.SetError(nil)
-	provider.SetClusters([]ClusterStatus{modified(cluster, func(c *ClusterStatus) {
-		c.Pods = []PodStatus{{Name: "backstage-db-1", Restarts: 1}, {Name: "backstage-db-2", Restarts: 3}}
-	})})
+	provider.SetClusters([]ClusterStatus{withPods(cluster, PodStatus{Name: "backstage-db-1", Restarts: 1}, PodStatus{Name: "backstage-db-2", Restarts: 3})})
 	result := m.Check(t.Context())
 	assert.Equal(t, monitors.RAGRed, result.Status)
-	assert.Equal(t, "backstage/backstage-db: pod backstage-db-1 restarted (0 -> 1)", result.Value)
+	assert.Equal(t, "backstage/backstage-db: pod backstage-db-1 restarted 1 times in last 15m", result.Value)
 }
 
 func TestNamespacesPassedToProvider(t *testing.T) {

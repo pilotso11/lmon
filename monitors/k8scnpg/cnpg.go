@@ -17,8 +17,8 @@
 //   - Phase must be healthy and all instances ready.
 //   - The ContinuousArchiving and LastBackupSucceeded conditions must not be False.
 //   - The newest completed Backup must be younger than maxBackupAge.
-//   - No instance pod may be in CrashLoopBackOff or have restarted since the
-//     previous check. The first check only records restart counts.
+//   - No instance pod may be in CrashLoopBackOff or have restarted in the
+//     last 15 minutes. The first check only records restart counts.
 //   - Status is:
 //   - Green: No problems.
 //   - Red: Any problem, listed in the value.
@@ -79,11 +79,27 @@ func (n *NoopProvider) GetClusters(_ context.Context, _ []string) ([]ClusterStat
 	return nil, nil
 }
 
-// restartCounts holds pod restart counts from the previous check. Monitor is
-// passed by value, so it shares this through a pointer.
-type restartCounts struct {
-	mu     sync.Mutex
-	counts map[string]int
+// restartWindow is how long a restart stays reported. A window, rather than
+// one check, lets alertthreshold > 1 still fire for a single restart.
+const restartWindow = 15 * time.Minute
+
+// restartIncrease records n restarts first seen at a check.
+type restartIncrease struct {
+	at time.Time
+	n  int
+}
+
+// podRestarts is the restart history of one pod.
+type podRestarts struct {
+	count     int
+	increases []restartIncrease // only those inside restartWindow
+}
+
+// restartTracker holds pod restart history between checks. Monitor is passed
+// by value, so it shares this through a pointer.
+type restartTracker struct {
+	mu   sync.Mutex
+	pods map[string]podRestarts
 }
 
 // Monitor represents a CloudNativePG clusters monitor.
@@ -94,7 +110,8 @@ type Monitor struct {
 	icon           string
 	alertThreshold int
 	impl           Provider
-	restarts       *restartCounts
+	restarts       *restartTracker
+	now            func() time.Time
 }
 
 // NewMonitor constructs a new CNPG Monitor.
@@ -118,7 +135,8 @@ func NewMonitor(name, namespaces string, maxBackupAge int, icon string, alertThr
 		icon:           icon,
 		alertThreshold: alertThreshold,
 		impl:           impl,
-		restarts:       &restartCounts{},
+		restarts:       &restartTracker{},
+		now:            time.Now,
 	}
 }
 
@@ -144,17 +162,18 @@ func (m Monitor) Check(ctx context.Context) monitors.Result {
 		}
 	}
 
+	now := m.now()
 	m.restarts.mu.Lock()
-	prevRestarts := m.restarts.counts
-	restarts := make(map[string]int)
+	prevRestarts := m.restarts.pods
+	restarts := make(map[string]podRestarts)
 	var issues []string
 	for _, c := range clusters {
-		problems := m.clusterProblems(c, prevRestarts, restarts)
+		problems := m.clusterProblems(c, now, prevRestarts, restarts)
 		if len(problems) > 0 {
 			issues = append(issues, fmt.Sprintf("%s/%s: %s", c.Namespace, c.Name, strings.Join(problems, ", ")))
 		}
 	}
-	m.restarts.counts = restarts
+	m.restarts.pods = restarts
 	m.restarts.mu.Unlock()
 
 	if len(issues) > 0 {
@@ -174,8 +193,8 @@ func (m Monitor) Check(ctx context.Context) monitors.Result {
 }
 
 // clusterProblems returns the problems for one cluster and records its pod
-// restart counts in restarts. prevRestarts is nil on the first check.
-func (m Monitor) clusterProblems(c ClusterStatus, prevRestarts, restarts map[string]int) []string {
+// restart history in restarts. prevRestarts is nil on the first check.
+func (m Monitor) clusterProblems(c ClusterStatus, now time.Time, prevRestarts, restarts map[string]podRestarts) []string {
 	var problems []string
 	if c.Phase != HealthyPhase {
 		phase := c.Phase
@@ -196,23 +215,44 @@ func (m Monitor) clusterProblems(c ClusterStatus, prevRestarts, restarts map[str
 	if m.maxBackupAge > 0 {
 		maxAge := time.Duration(m.maxBackupAge) * time.Hour
 		if !c.LastBackupAt.IsZero() {
-			if age := time.Since(c.LastBackupAt); age > maxAge {
+			if age := now.Sub(c.LastBackupAt); age > maxAge {
 				problems = append(problems, fmt.Sprintf("last backup %dh ago (max %dh)", int(age.Hours()), m.maxBackupAge))
 			}
-		} else if time.Since(c.CreatedAt) > maxAge {
+		} else if now.Sub(c.CreatedAt) > maxAge {
 			problems = append(problems, fmt.Sprintf("no completed backup (max %dh)", m.maxBackupAge))
 		}
 	}
 	for _, p := range c.Pods {
 		key := c.Namespace + "/" + p.Name
-		restarts[key] = p.Restarts
+		prev, known := prevRestarts[key]
+		history := trackRestarts(prev, known, p.Restarts, now)
+		restarts[key] = history
 		if p.CrashLooping {
 			problems = append(problems, fmt.Sprintf("pod %s CrashLoopBackOff", p.Name))
-		} else if prev, ok := prevRestarts[key]; ok && p.Restarts > prev {
-			problems = append(problems, fmt.Sprintf("pod %s restarted (%d -> %d)", p.Name, prev, p.Restarts))
+		} else if n := history.recent(); n > 0 {
+			problems = append(problems, fmt.Sprintf("pod %s restarted %d times in last %s", p.Name, n, formatWindow(restartWindow)))
 		}
 	}
 	return problems
+}
+
+// trackRestarts returns the pod's history updated with its current restart
+// count. A pod seen for the first time, including every pod on the first
+// check, only has its count recorded.
+func trackRestarts(prev podRestarts, known bool, count int, now time.Time) podRestarts {
+	history := podRestarts{count: count}
+	if !known {
+		return history
+	}
+	for _, inc := range prev.increases {
+		if now.Sub(inc.at) < restartWindow {
+			history.increases = append(history.increases, inc)
+		}
+	}
+	if count > prev.count {
+		history.increases = append(history.increases, restartIncrease{at: now, n: count - prev.count})
+	}
+	return history
 }
 
 // Name returns the unique name/ID of the monitor.
@@ -246,4 +286,16 @@ func (m Monitor) Save(cfg *config.Config) {
 		Icon:           m.icon,
 		AlertThreshold: m.alertThreshold,
 	}
+}
+
+func (p podRestarts) recent() int {
+	n := 0
+	for _, inc := range p.increases {
+		n += inc.n
+	}
+	return n
+}
+
+func formatWindow(d time.Duration) string {
+	return fmt.Sprintf("%dm", int(d.Minutes()))
 }
