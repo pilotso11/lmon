@@ -2,8 +2,10 @@ package web
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"lmon/aggregator"
+	"lmon/common"
 	"lmon/config"
 	"lmon/monitors"
 )
@@ -254,4 +257,27 @@ func TestPushToWebhookUsesSharedSender(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		return strings.HasPrefix(hook.LastMessage.Load(), m.DisplayName()+": Red ↘ [ 92% ] (")
 	}, time.Second, 10*time.Millisecond, "got %q", hook.LastMessage.Load())
+}
+
+// TestSendWebhookDoesNotLogURL verifies a failed send logs neither the URL nor an error containing it.
+func TestSendWebhookDoesNotLogURL(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.Start(ctx)
+	defer s.Stop()
+
+	logs := &common.AtomicWriter{}
+	log.SetOutput(logs)
+	defer log.SetOutput(os.Stderr)
+
+	s.mu.Lock()
+	s.config.Webhook = config.WebhookConfig{Enabled: true, URL: "http://127.0.0.1:1/services/T000/B000/secret"}
+	s.mu.Unlock()
+	s.SendWebhook("hello")
+
+	assert.Eventually(t, func() bool {
+		return strings.Contains(logs.String(), "SendWebhook")
+	}, 2*time.Second, 10*time.Millisecond, "send failure is logged")
+	assert.NotContains(t, logs.String(), "secret")
 }

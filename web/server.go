@@ -414,7 +414,8 @@ func (s *Server) SendWebhook(msg string) {
 	go func() {
 		err := webhook.Send(s.ctx, wh.URL, msg)
 		if err != nil {
-			log.Printf("SendWebhook:%s:  %v", wh.URL, err)
+			// webhook.Send errors omit the URL, which is a credential.
+			log.Printf("SendWebhook: %v", err)
 		}
 	}()
 }
