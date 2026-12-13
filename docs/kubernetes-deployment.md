@@ -393,7 +393,9 @@ Each lmon component writes only its own monitor results to the database:
 - The aggregator writes its Kubernetes monitors (events, nodes, services, CNPG).
 - Each node agent writes its host monitors (disk, CPU, memory).
 
-The aggregator does not store the metrics it scrapes from node agents. To keep history for node metrics, configure the database on the node agents too. When both use the same database, the history page on the aggregator shows every node, because each row records its node name.
+The aggregator does not store the metrics it scrapes from node agents. To keep history for node metrics, configure the database on the node agents too. When both use the same database, the history page on the aggregator shows every node, because each row records its node name. The name comes from `LMON_NODE_NAME`, which the manifests set to the Kubernetes node name for node agents and to `lmon-aggregator` for the aggregator.
+
+After upgrading from a version that named rows by pod hostname, history recorded under the old pod names stays under those names until retention removes it.
 
 ### Store the Database URL in a Secret
 
