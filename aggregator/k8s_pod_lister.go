@@ -24,7 +24,7 @@ func NewK8sPodLister(client kubernetes.Interface, namespace string) *K8sPodListe
 }
 
 // ListPods queries the Kubernetes API for pods matching the given label selector.
-// Only Running pods with a PodIP are returned.
+// Only Running pods with a PodIP are returned, at most one per node.
 func (l *K8sPodLister) ListPods(ctx context.Context, label string) ([]NodeEndpoint, error) {
 	podList, err := l.client.CoreV1().Pods(l.namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: label,
@@ -33,15 +33,31 @@ func (l *K8sPodLister) ListPods(ctx context.Context, label string) ([]NodeEndpoi
 		return nil, fmt.Errorf("list pods: %w", err)
 	}
 
+	// Endpoints are named by node so that a DaemonSet rollout, which replaces
+	// every pod, keeps the same identity and does not trigger an alert storm.
 	endpoints := make([]NodeEndpoint, 0, len(podList.Items))
+	created := make(map[string]metav1.Time)
+	index := make(map[string]int)
 	for _, pod := range podList.Items {
 		if pod.Status.PodIP == "" || pod.Status.Phase != "Running" {
 			continue
 		}
-		endpoints = append(endpoints, NodeEndpoint{
-			Name:    pod.Name,
-			Address: pod.Status.PodIP,
-		})
+		name := pod.Spec.NodeName
+		if name == "" {
+			name = pod.Name
+		}
+		ep := NodeEndpoint{Name: name, Address: pod.Status.PodIP}
+		// Old and new pods can both run on a node during a rollout; scrape only the newest.
+		if i, ok := index[name]; ok {
+			if pod.CreationTimestamp.After(created[name].Time) {
+				endpoints[i] = ep
+				created[name] = pod.CreationTimestamp
+			}
+			continue
+		}
+		index[name] = len(endpoints)
+		created[name] = pod.CreationTimestamp
+		endpoints = append(endpoints, ep)
 	}
 
 	return endpoints, nil

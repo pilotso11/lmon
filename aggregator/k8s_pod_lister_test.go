@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -166,4 +167,51 @@ func TestK8sPodLister_AllNamespaces(t *testing.T) {
 	endpoints, err := lister.ListPods(context.Background(), "app=lmon")
 	require.NoError(t, err)
 	assert.Len(t, endpoints, 2)
+}
+
+func TestK8sPodLister_NamesByNode(t *testing.T) {
+	client := fake.NewSimpleClientset(
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "lmon-node-abcde", Namespace: "lmon", Labels: map[string]string{"app": "lmon"}},
+			Spec:       corev1.PodSpec{NodeName: "ubuntu-4gb-nbg1-2"},
+			Status:     corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.0.1"},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "lmon-node-unscheduled", Namespace: "lmon", Labels: map[string]string{"app": "lmon"}},
+			Status:     corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.0.2"},
+		},
+	)
+
+	endpoints, err := NewK8sPodLister(client, "lmon").ListPods(t.Context(), "app=lmon")
+	require.NoError(t, err)
+	names := []string{}
+	for _, e := range endpoints {
+		names = append(names, e.Name)
+	}
+	assert.ElementsMatch(t, []string{"ubuntu-4gb-nbg1-2", "lmon-node-unscheduled"}, names,
+		"node name is used so a DaemonSet rollout keeps the same identity; pod name is the fallback")
+}
+
+func TestK8sPodLister_OnePodPerNode(t *testing.T) {
+	now := time.Now()
+	client := fake.NewSimpleClientset(
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "old", Namespace: "lmon", Labels: map[string]string{"app": "lmon"},
+				CreationTimestamp: metav1.NewTime(now.Add(-time.Hour))},
+			Spec:   corev1.PodSpec{NodeName: "node-a"},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.0.1"},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "new", Namespace: "lmon", Labels: map[string]string{"app": "lmon"},
+				CreationTimestamp: metav1.NewTime(now)},
+			Spec:   corev1.PodSpec{NodeName: "node-a"},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.0.2"},
+		},
+	)
+
+	endpoints, err := NewK8sPodLister(client, "lmon").ListPods(t.Context(), "app=lmon")
+	require.NoError(t, err)
+	require.Len(t, endpoints, 1, "overlapping pods during a rollout must not both be scraped as one node")
+	assert.Equal(t, "node-a", endpoints[0].Name)
+	assert.Equal(t, "10.0.0.2", endpoints[0].Address, "newest pod wins")
 }
