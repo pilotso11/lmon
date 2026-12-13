@@ -449,7 +449,7 @@ func (l *Loader) setDefaults() {
 // Save saves the configuration to a file
 func (l *Loader) Save(config *Config) error {
 	// Write from a fresh viper without env bindings: viper writes bound env
-	// values into the file, and LMON_DATABASE_URL can hold a password.
+	// values into the file, and LMON_DATABASE_URL and LMON_WEBHOOK_URL hold secrets.
 	l.v = viper.New()
 	l.initWithoutEnv()
 	defer l.bindEnv()
@@ -483,7 +483,10 @@ func (l *Loader) Save(config *Config) error {
 	}
 
 	l.v.Set("webhook.enabled", config.Webhook.Enabled)
-	l.v.Set("webhook.url", config.Webhook.URL)
+	// A webhook URL is a credential, so one from the environment stays out of the file.
+	if os.Getenv("LMON_WEBHOOK_URL") == "" {
+		l.v.Set("webhook.url", config.Webhook.URL)
+	}
 
 	for name, disk := range config.Monitoring.Disk {
 		l.v.Set(fmt.Sprintf("monitoring.disk.%s.path", name), disk.Path)

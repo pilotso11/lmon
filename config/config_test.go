@@ -817,3 +817,21 @@ func TestSaveKeepsEnvDatabaseURLOutOfFile(t *testing.T) {
 	assert.NotContains(t, string(saved), "secret")
 	assert.Contains(t, string(saved), "retention_days")
 }
+
+func TestSaveKeepsEnvWebhookURLOutOfFile(t *testing.T) {
+	dir := t.TempDir()
+	testFile := strings.Join([]string{dir, "test.yaml"}, string(os.PathSeparator))
+	require.NoError(t, os.WriteFile(testFile, []byte("web:\n    port: 8080\n"), 0644))
+	t.Setenv("LMON_WEBHOOK_URL", "https://hooks.slack.com/services/T000/B000/secret")
+
+	l := NewLoader("test.yaml", []string{dir})
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	require.Equal(t, "https://hooks.slack.com/services/T000/B000/secret", cfg.Webhook.URL)
+	require.NoError(t, l.Save(cfg))
+
+	saved, err := os.ReadFile(testFile)
+	require.NoError(t, err)
+	assert.NotContains(t, string(saved), "secret")
+	assert.Contains(t, string(saved), "enabled", "the rest of the webhook section is still saved")
+}
