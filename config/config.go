@@ -497,62 +497,7 @@ func (l *Loader) Save(config *Config) error {
 
 	l.saveWebhook(config.Webhook, fileWebhookURL)
 
-	for name, disk := range config.Monitoring.Disk {
-		l.v.Set(fmt.Sprintf("monitoring.disk.%s.path", name), disk.Path)
-		l.v.Set(fmt.Sprintf("monitoring.disk.%s.threshold", name), disk.Threshold)
-		l.v.Set(fmt.Sprintf("monitoring.disk.%s.icon", name), disk.Icon)
-		// Always save alertthreshold, defaulting to 1 if not set
-		alertThreshold := disk.AlertThreshold
-		if alertThreshold <= 0 {
-			alertThreshold = 1
-		}
-		l.v.Set(fmt.Sprintf("monitoring.disk.%s.alertthreshold", name), alertThreshold)
-		l.saveMaintenance(fmt.Sprintf("monitoring.disk.%s", name), disk.Maintenance)
-	}
-
-	for name, healthcheck := range config.Monitoring.Healthcheck {
-		l.v.Set(fmt.Sprintf("monitoring.healthcheck.%s.url", name), healthcheck.URL)
-		l.v.Set(fmt.Sprintf("monitoring.healthcheck.%s.timeout", name), healthcheck.Timeout)
-		l.v.Set(fmt.Sprintf("monitoring.healthcheck.%s.respcode", name), healthcheck.RespCode)
-		l.v.Set(fmt.Sprintf("monitoring.healthcheck.%s.icon", name), healthcheck.Icon)
-		if healthcheck.RestartContainers != "" {
-			l.v.Set(fmt.Sprintf("monitoring.healthcheck.%s.restartcontainers", name), healthcheck.RestartContainers)
-		}
-		// Always save alertthreshold, defaulting to 1 if not set
-		alertThreshold := healthcheck.AlertThreshold
-		if alertThreshold <= 0 {
-			alertThreshold = 1
-		}
-		l.v.Set(fmt.Sprintf("monitoring.healthcheck.%s.alertthreshold", name), alertThreshold)
-		l.saveMaintenance(fmt.Sprintf("monitoring.healthcheck.%s", name), healthcheck.Maintenance)
-	}
-
-	for name, ping := range config.Monitoring.Ping {
-		l.v.Set(fmt.Sprintf("monitoring.ping.%s.address", name), ping.Address)
-		l.v.Set(fmt.Sprintf("monitoring.ping.%s.timeout", name), ping.Timeout)
-		l.v.Set(fmt.Sprintf("monitoring.ping.%s.icon", name), ping.Icon)
-		l.v.Set(fmt.Sprintf("monitoring.ping.%s.amberthreshold", name), ping.AmberThreshold)
-		// Always save alertthreshold, defaulting to 1 if not set
-		alertThreshold := ping.AlertThreshold
-		if alertThreshold <= 0 {
-			alertThreshold = 1
-		}
-		l.v.Set(fmt.Sprintf("monitoring.ping.%s.alertthreshold", name), alertThreshold)
-		l.saveMaintenance(fmt.Sprintf("monitoring.ping.%s", name), ping.Maintenance)
-	}
-
-	for name, docker := range config.Monitoring.Docker {
-		l.v.Set(fmt.Sprintf("monitoring.docker.%s.containers", name), docker.Containers)
-		l.v.Set(fmt.Sprintf("monitoring.docker.%s.threshold", name), docker.Threshold)
-		l.v.Set(fmt.Sprintf("monitoring.docker.%s.icon", name), docker.Icon)
-		// Always save alertthreshold, defaulting to 1 if not set
-		alertThreshold := docker.AlertThreshold
-		if alertThreshold <= 0 {
-			alertThreshold = 1
-		}
-		l.v.Set(fmt.Sprintf("monitoring.docker.%s.alertthreshold", name), alertThreshold)
-		l.saveMaintenance(fmt.Sprintf("monitoring.docker.%s", name), docker.Maintenance)
-	}
+	l.saveHostMonitors(config.Monitoring)
 
 	l.saveClusterSettings(config, fileDatabaseURL)
 
@@ -708,5 +653,65 @@ func (l *Loader) saveWebhook(wh WebhookConfig, fileURL string) {
 	} else {
 		// Without this the default test URL would be written when the file has none.
 		l.v.Set("webhook.url", fileURL)
+	}
+}
+
+// saveHostMonitors writes the disk, healthcheck, ping and docker monitors.
+func (l *Loader) saveHostMonitors(m MonitoringConfig) {
+	for name, disk := range m.Disk {
+		l.v.Set(fmt.Sprintf("monitoring.disk.%s.path", name), disk.Path)
+		l.v.Set(fmt.Sprintf("monitoring.disk.%s.threshold", name), disk.Threshold)
+		l.v.Set(fmt.Sprintf("monitoring.disk.%s.icon", name), disk.Icon)
+		// Always save alertthreshold, defaulting to 1 if not set
+		alertThreshold := disk.AlertThreshold
+		if alertThreshold <= 0 {
+			alertThreshold = 1
+		}
+		l.v.Set(fmt.Sprintf("monitoring.disk.%s.alertthreshold", name), alertThreshold)
+		l.saveMaintenance(fmt.Sprintf("monitoring.disk.%s", name), disk.Maintenance)
+	}
+
+	for name, healthcheck := range m.Healthcheck {
+		l.v.Set(fmt.Sprintf("monitoring.healthcheck.%s.url", name), healthcheck.URL)
+		l.v.Set(fmt.Sprintf("monitoring.healthcheck.%s.timeout", name), healthcheck.Timeout)
+		l.v.Set(fmt.Sprintf("monitoring.healthcheck.%s.respcode", name), healthcheck.RespCode)
+		l.v.Set(fmt.Sprintf("monitoring.healthcheck.%s.icon", name), healthcheck.Icon)
+		if healthcheck.RestartContainers != "" {
+			l.v.Set(fmt.Sprintf("monitoring.healthcheck.%s.restartcontainers", name), healthcheck.RestartContainers)
+		}
+		// Always save alertthreshold, defaulting to 1 if not set
+		alertThreshold := healthcheck.AlertThreshold
+		if alertThreshold <= 0 {
+			alertThreshold = 1
+		}
+		l.v.Set(fmt.Sprintf("monitoring.healthcheck.%s.alertthreshold", name), alertThreshold)
+		l.saveMaintenance(fmt.Sprintf("monitoring.healthcheck.%s", name), healthcheck.Maintenance)
+	}
+
+	for name, ping := range m.Ping {
+		l.v.Set(fmt.Sprintf("monitoring.ping.%s.address", name), ping.Address)
+		l.v.Set(fmt.Sprintf("monitoring.ping.%s.timeout", name), ping.Timeout)
+		l.v.Set(fmt.Sprintf("monitoring.ping.%s.icon", name), ping.Icon)
+		l.v.Set(fmt.Sprintf("monitoring.ping.%s.amberthreshold", name), ping.AmberThreshold)
+		// Always save alertthreshold, defaulting to 1 if not set
+		alertThreshold := ping.AlertThreshold
+		if alertThreshold <= 0 {
+			alertThreshold = 1
+		}
+		l.v.Set(fmt.Sprintf("monitoring.ping.%s.alertthreshold", name), alertThreshold)
+		l.saveMaintenance(fmt.Sprintf("monitoring.ping.%s", name), ping.Maintenance)
+	}
+
+	for name, docker := range m.Docker {
+		l.v.Set(fmt.Sprintf("monitoring.docker.%s.containers", name), docker.Containers)
+		l.v.Set(fmt.Sprintf("monitoring.docker.%s.threshold", name), docker.Threshold)
+		l.v.Set(fmt.Sprintf("monitoring.docker.%s.icon", name), docker.Icon)
+		// Always save alertthreshold, defaulting to 1 if not set
+		alertThreshold := docker.AlertThreshold
+		if alertThreshold <= 0 {
+			alertThreshold = 1
+		}
+		l.v.Set(fmt.Sprintf("monitoring.docker.%s.alertthreshold", name), alertThreshold)
+		l.saveMaintenance(fmt.Sprintf("monitoring.docker.%s", name), docker.Maintenance)
 	}
 }
