@@ -291,6 +291,12 @@ func NewLoader(cfgFilename string, paths []string) *Loader {
 }
 
 func (l *Loader) init() {
+	l.initWithoutEnv()
+	l.bindEnv()
+}
+
+// initWithoutEnv sets up config paths and defaults.
+func (l *Loader) initWithoutEnv() {
 	// Set up Viper
 
 	l.v.SetConfigType(l.cfgType)
@@ -301,7 +307,12 @@ func (l *Loader) init() {
 		l.v.AddConfigPath(path)
 	}
 
-	// Set environment variable prefix
+	// Set defualts
+	l.setDefaults()
+}
+
+// bindEnv makes LMON_* environment variables override config values.
+func (l *Loader) bindEnv() {
 	l.v.SetEnvPrefix("LMON")
 	l.v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	l.v.AutomaticEnv()
@@ -311,9 +322,6 @@ func (l *Loader) init() {
 	bindEnvKeys(l.v, "kubernetes", KubernetesConfig{})
 	bindEnvKeys(l.v, "aggregator", AggregatorConfig{})
 	bindEnvKeys(l.v, "database", DatabaseConfig{})
-
-	// Set defualts
-	l.setDefaults()
 }
 
 // bindEnvKeys binds an env var for every field of section, using the same
@@ -440,9 +448,11 @@ func (l *Loader) setDefaults() {
 
 // Save saves the configuration to a file
 func (l *Loader) Save(config *Config) error {
-	// create a new viper clearing the disk and healthcheck maps
+	// Write from a fresh viper without env bindings: viper writes bound env
+	// values into the file, and LMON_DATABASE_URL can hold a password.
 	l.v = viper.New()
-	l.init()
+	l.initWithoutEnv()
+	defer l.bindEnv()
 
 	l.v.Set("web.host", config.Web.Host)
 	l.v.Set("web.port", config.Web.Port)
@@ -635,7 +645,10 @@ func (l *Loader) saveClusterSettings(config *Config) {
 
 	// Save Database config if URL is set
 	if config.Database.URL != "" {
-		l.v.Set("database.url", config.Database.URL)
+		// A URL from the environment can hold a password, so keep it out of the file.
+		if os.Getenv("LMON_DATABASE_URL") == "" {
+			l.v.Set("database.url", config.Database.URL)
+		}
 		l.v.Set("database.retention_days", config.Database.RetentionDays)
 		l.v.Set("database.batch_size", config.Database.BatchSize)
 		l.v.Set("database.write_interval", config.Database.WriteInterval)

@@ -800,3 +800,20 @@ func TestEnvOverridesWithoutFileSections(t *testing.T) {
 	assert.Equal(t, 15, cfg.Aggregator.ScrapeInterval)
 	assert.Equal(t, 8080, cfg.Aggregator.NodePort, "defaults still apply after unmarshal")
 }
+
+func TestSaveKeepsEnvDatabaseURLOutOfFile(t *testing.T) {
+	dir := t.TempDir()
+	testFile := strings.Join([]string{dir, "test.yaml"}, string(os.PathSeparator))
+	require.NoError(t, os.WriteFile(testFile, []byte("web:\n    port: 8080\n"), 0644))
+	t.Setenv("LMON_DATABASE_URL", "postgres://lmon:secret@db:5432/lmon")
+
+	l := NewLoader("test.yaml", []string{dir})
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	require.NoError(t, l.Save(cfg))
+
+	saved, err := os.ReadFile(testFile)
+	require.NoError(t, err)
+	assert.NotContains(t, string(saved), "secret")
+	assert.Contains(t, string(saved), "retention_days")
+}
