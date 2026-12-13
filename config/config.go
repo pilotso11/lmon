@@ -398,6 +398,11 @@ func applyKubernetesDefaults(cfg *KubernetesConfig, v *viper.Viper) {
 }
 
 func applyAggregatorDefaults(cfg *AggregatorConfig) {
+	// An empty selector would match every pod in the cluster; this one matches
+	// the shipped DaemonSet.
+	if cfg.NodeLabel == "" {
+		cfg.NodeLabel = "app.kubernetes.io/name=lmon-node"
+	}
 	if cfg.NodePort == 0 {
 		cfg.NodePort = 8080
 	}
@@ -638,8 +643,11 @@ func (l *Loader) saveClusterSettings(config *Config) {
 		}
 	}
 
-	// Save Aggregator config if node_label is set
-	if config.Aggregator.NodeLabel != "" {
+	// Save Aggregator config only when it differs from the defaults, so that
+	// saved files are not filled with default values.
+	var aggregatorDefaults AggregatorConfig
+	applyAggregatorDefaults(&aggregatorDefaults)
+	if config.Aggregator != aggregatorDefaults {
 		l.v.Set("aggregator.node_label", config.Aggregator.NodeLabel)
 		l.v.Set("aggregator.node_port", config.Aggregator.NodePort)
 		l.v.Set("aggregator.node_metrics_path", config.Aggregator.NodeMetricsPath)

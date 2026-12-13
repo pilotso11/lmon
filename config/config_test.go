@@ -597,7 +597,9 @@ func TestBackwardCompatibility(t *testing.T) {
 	assert.Equal(t, 1000, cfg.Database.BatchSize)               // default
 	assert.Equal(t, 8080, cfg.Aggregator.NodePort)              // default
 	assert.Equal(t, "/metrics", cfg.Aggregator.NodeMetricsPath) // default
-	assert.Equal(t, 30, cfg.Aggregator.ScrapeInterval)          // default
+	// An empty selector would match every pod in the cluster.
+	assert.Equal(t, "app.kubernetes.io/name=lmon-node", cfg.Aggregator.NodeLabel) // default
+	assert.Equal(t, 30, cfg.Aggregator.ScrapeInterval)                            // default
 
 	// Maps should be initialized but empty
 	assert.NotNil(t, cfg.Monitoring.K8sEvents)
@@ -834,4 +836,24 @@ func TestSaveKeepsEnvWebhookURLOutOfFile(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(saved), "secret")
 	assert.Contains(t, string(saved), "enabled", "the rest of the webhook section is still saved")
+}
+
+// TestSaveKeepsAggregatorSection verifies a changed aggregator setting is still saved now that
+// node_label has a default.
+func TestSaveKeepsAggregatorSection(t *testing.T) {
+	dir := t.TempDir()
+	testFile := strings.Join([]string{dir, "test.yaml"}, string(os.PathSeparator))
+	l := NewLoader("test.yaml", []string{dir})
+	cfg, err := l.Load()
+	require.NoError(t, err)
+
+	cfg.Aggregator.ScrapeInterval = 15
+	require.NoError(t, l.Save(cfg))
+	saved, err := os.ReadFile(testFile)
+	require.NoError(t, err)
+	assert.Contains(t, string(saved), "scrape_interval: 15")
+
+	reloaded, err := NewLoader("test.yaml", []string{dir}).Load()
+	require.NoError(t, err)
+	assert.Equal(t, 15, reloaded.Aggregator.ScrapeInterval)
 }
