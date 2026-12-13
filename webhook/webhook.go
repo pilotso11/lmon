@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"time"
 )
 
@@ -26,13 +28,13 @@ func Send(ctx context.Context, url string, msg string) error {
 	}
 	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(payload))
 	if err != nil {
-		return fmt.Errorf("Webhook.Send (newreq): %v", err)
+		return fmt.Errorf("Webhook.Send (newreq): %v", withoutURL(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	client := &http.Client{Timeout: 5 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("Webhook.Send (req): %v", err)
+		return fmt.Errorf("Webhook.Send (req): %v", withoutURL(err))
 	}
 
 	// read the body to ensure the request is complete
@@ -45,4 +47,14 @@ func Send(ctx context.Context, url string, msg string) error {
 		return fmt.Errorf("Webhook.Send (status): %v", resp.Status)
 	}
 	return nil
+}
+
+// withoutURL drops the URL that net/http adds to its errors. Webhook URLs,
+// such as Slack's, are credentials and must not reach the logs.
+func withoutURL(err error) error {
+	var urlErr *neturl.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err
+	}
+	return err
 }

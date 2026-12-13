@@ -1,0 +1,55 @@
+---
+# ServiceAccount for lmon node agents (DaemonSet). Node agents do not call the
+# Kubernetes API, so it has no ClusterRole.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: lmon-node
+  namespace: lmon
+  labels:
+    app.kubernetes.io/name: lmon
+    app.kubernetes.io/component: node
+---
+# ServiceAccount for lmon aggregator
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: lmon-aggregator
+  namespace: lmon
+  labels:
+    app.kubernetes.io/name: lmon
+    app.kubernetes.io/component: aggregator
+---
+# ClusterRole for aggregator - needs read access to pods, events, nodes, endpoints,
+# and CloudNativePG clusters, backups and scheduledbackups for the k8scnpg monitor
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: lmon-aggregator
+  labels:
+    app.kubernetes.io/name: lmon
+    app.kubernetes.io/component: aggregator
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "nodes", "events", "endpoints", "services"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters", "backups", "scheduledbackups"]
+    verbs: ["get", "list"]
+---
+# ClusterRoleBinding for aggregator
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: lmon-aggregator
+  labels:
+    app.kubernetes.io/name: lmon
+    app.kubernetes.io/component: aggregator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: lmon-aggregator
+subjects:
+  - kind: ServiceAccount
+    name: lmon-aggregator
+    namespace: lmon

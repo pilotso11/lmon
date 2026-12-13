@@ -112,16 +112,15 @@ document.addEventListener("DOMContentLoaded", function () {
   // webhook disable button
   if (webhookDisableBtn) {
     webhookDisableBtn.addEventListener("click", async function () {
-      const urlInput = document.getElementById("webhook-url-inline");
-      const urlValue = urlInput ? urlInput.value : "";
       try {
+        // Disabling keeps the stored URL, so the URL field is not sent.
         const resp = await fetch("/api/config/webhook", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ Enabled: false, URL: urlValue }),
+          body: JSON.stringify({ Enabled: false, URL: "" }),
         });
         if (!resp.ok) {
-          throw new Error("Failed to disable webhook");
+          throw new Error((await resp.text()).trim() || "Failed to disable webhook");
         }
         showToast("Success", "Webhook disabled.", "success");
         // Optionally, reload the page or update the UI
@@ -147,7 +146,7 @@ document.addEventListener("DOMContentLoaded", function () {
           body: JSON.stringify({ Enabled: true, URL: urlValue }),
         });
         if (!resp.ok) {
-          throw new Error("Failed to update webhook");
+          throw new Error((await resp.text()).trim() || "Failed to update webhook");
         }
         showToast("Success", "Webhook updated.", "success");
         // Optionally, reload the page or update the UI

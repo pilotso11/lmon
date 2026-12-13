@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"lmon/config"
+	"lmon/monitors/k8scnpg"
 	"lmon/monitors/ping"
 )
 
@@ -204,4 +205,15 @@ func TestNewDocker_InvalidMaintenance(t *testing.T) {
 		Maintenance: invalidMaintenance,
 	})
 	assert.Error(t, err, "should return error for invalid maintenance cron")
+}
+
+// TestNewK8sCNPG verifies that NewK8sCNPG sanitises the name and uses the configured provider.
+func TestNewK8sCNPG(t *testing.T) {
+	provider := k8scnpg.NewMockProvider([]k8scnpg.ClusterStatus{{Namespace: "a", Name: "a-db", Instances: 1}}, nil)
+	m := NewMapper(&Implementations{K8sCNPG: provider})
+	mon, err := m.NewK8sCNPG(t.Context(), "my.dbs", config.K8sCNPGConfig{Namespaces: "a"})
+	assert.NoError(t, err)
+	assert.Equal(t, "k8scnpg_my_dbs", mon.Name())
+	mon.Check(t.Context())
+	assert.Equal(t, []string{"a"}, provider.LastNamespaces())
 }

@@ -24,10 +24,10 @@
                 class="form-control"
                 id="webhook-url-inline"
                 name="webhook-url"
-                placeholder="Webhook URL"
-                value="{{ .Config.Webhook.URL }}"
+                {{ if .Config.Webhook.URL }}placeholder="unchanged (hidden)"{{ else }}placeholder="Webhook URL"{{ end }}
+                value=""
                 style="width: 350px; display: inline-block"
-                required
+                {{ if not .Config.Webhook.URL }}required{{ end }}
             />
         </div>
         <div class="text-end">
