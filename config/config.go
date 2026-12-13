@@ -220,11 +220,12 @@ type K8sServiceConfig struct {
 }
 
 // K8sCNPGConfig represents CloudNativePG cluster monitoring configuration
+// The json tags match the YAML keys so the API accepts the documented names.
 type K8sCNPGConfig struct {
-	Namespaces     string // Comma-separated; empty means all namespaces
-	MaxBackupAge   int    `mapstructure:"max_backup_age"` // Hours; 0 uses the default (36), negative disables the check
-	Icon           string
-	AlertThreshold int
+	Namespaces     string `json:"namespaces"`                                   // Comma-separated; empty means all namespaces
+	MaxBackupAge   int    `json:"max_backup_age" mapstructure:"max_backup_age"` // Hours; 0 uses the default (36), negative disables the check
+	Icon           string `json:"icon"`
+	AlertThreshold int    `json:"alertthreshold"`
 }
 
 type Loader struct {

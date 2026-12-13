@@ -1255,3 +1255,27 @@ func TestK8sCNPGOnDashboard(t *testing.T) {
 		return strings.Contains(body, `id="k8scnpg-items"`) && strings.Contains(body, "backstage/backstage-db: 1/2 ready")
 	}, time.Second, 20*time.Millisecond)
 }
+
+// TestAddK8sCNPGMonitorDocumentedKeys verifies the snake_case keys used in docs and YAML are accepted over the API.
+func TestAddK8sCNPGMonitorDocumentedKeys(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.config.Kubernetes.Enabled = true
+	s.Start(ctx)
+
+	body := map[string]any{
+		"namespaces":     "backstage",
+		"max_backup_age": 48,
+		"icon":           "server",
+		"alertthreshold": 3,
+	}
+	resp, _ := PostTestRequest(ctx, t, s, "/api/config/k8scnpg/databases", body)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, config.K8sCNPGConfig{
+		Namespaces:     "backstage",
+		MaxBackupAge:   48,
+		Icon:           "server",
+		AlertThreshold: 3,
+	}, s.config.Monitoring.K8sCNPG["databases"])
+}
