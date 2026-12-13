@@ -17,6 +17,7 @@ import (
 	"lmon/common"
 	"lmon/config"
 	"lmon/monitors"
+	"lmon/monitors/disk"
 )
 
 // TestAggregatorHandler verifies the aggregator handler renders correctly with node data.
@@ -72,6 +73,9 @@ func TestAggregatorHandlerEmptyResults(t *testing.T) {
 	handler(rec, httptest.NewRequest("GET", "/", nil))
 	assert.Equal(t, 200, rec.Code)
 	assert.Contains(t, rec.Body.String(), "Cluster View")
+	// header.html and footer.html need these keys; missing ones render empty.
+	assert.Contains(t, rec.Body.String(), `default_disk_icon = "`+disk.Icon+`"`)
+	assert.Regexp(t, `\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z`, rec.Body.String())
 }
 
 // TestAggregatorHandlerUnavailableNode verifies the aggregator shows unavailable nodes.

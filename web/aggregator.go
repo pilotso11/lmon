@@ -5,8 +5,12 @@ import (
 	"log"
 	"net/http"
 	"sort"
+	"time"
 
 	"lmon/aggregator"
+	"lmon/monitors/disk"
+	"lmon/monitors/healthcheck"
+	"lmon/monitors/ping"
 )
 
 // AggregatorNodeData holds the display data for a single node in the aggregator view.
@@ -63,6 +67,12 @@ func (s *Server) handleAggregator(agg *aggregator.Aggregator) http.HandlerFunc {
 			"refresh_interval": interval,
 			"Nodes":            nodes,
 			"ActivePage":       "aggregator",
+			// header.html and footer.html print these for every page.
+			"default_disk_icon":   disk.Icon,
+			"default_health_icon": healthcheck.Icon,
+			"default_ping_icon":   ping.Icon,
+			"default_docker_icon": "box",
+			"UpdateAt":            time.Now().Format("2006-01-02 15:04:05Z"),
 		}
 
 		t := templ.Lookup("aggregator.html")
