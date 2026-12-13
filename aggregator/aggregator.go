@@ -69,7 +69,7 @@ type Aggregator struct {
 	scrapeInterval time.Duration
 	push           PushFunc
 	metricPush     MetricPushFunc
-	// lastStatus maps node name to metric ID to status from the node's last
+	// lastStatus maps node name to metric ID to the last status seen in a
 	// successful scrape. Each node is scraped by one goroutine at a time.
 	lastStatus *xsync.Map[string, map[string]string]
 	cancel     context.CancelFunc
@@ -173,6 +173,7 @@ func (a *Aggregator) scrapeAll(ctx context.Context) {
 			}
 		}
 		if !found {
+			a.lastStatus.Delete(name)
 			if result.Available {
 				a.results.Store(name, NodeResult{
 					Node:      name,
@@ -229,7 +230,12 @@ func (a *Aggregator) scrapeNode(ctx context.Context, node NodeEndpoint) {
 
 func (a *Aggregator) pushMetricChanges(node string, metrics []ScrapedMetric) {
 	prevStatuses, _ := a.lastStatus.Load(node)
-	statuses := make(map[string]string, len(metrics))
+	// Merge into a copy so a metric missing from one scrape keeps its last
+	// status and does not re-alert as a first sighting when it returns.
+	statuses := make(map[string]string, len(prevStatuses)+len(metrics))
+	for id, status := range prevStatuses {
+		statuses[id] = status
+	}
 	for _, m := range metrics {
 		statuses[m.ID] = m.Status
 		if a.metricPush == nil {

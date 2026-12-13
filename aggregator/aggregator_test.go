@@ -356,3 +356,37 @@ func TestAggregatorNodeDownAndRecoveryPush(t *testing.T) {
 		{"node-1", true, "node recovered"},
 	}, calls)
 }
+
+func TestAggregatorMetricMissingFromOneScrapeKeepsStatus(t *testing.T) {
+	agg, provider, rec := newMetricTestAggregator(
+		ScrapedMetric{ID: "cpu", Status: "Green"},
+		ScrapedMetric{ID: "disk_data", Status: "Red", Value: "92%"},
+	)
+	agg.scrapeAll(t.Context())
+	require.Len(t, rec.take(), 1)
+
+	provider.SetMetrics(node1Endpoint, &ScrapedPayload{Node: "node-1", Monitors: []ScrapedMetric{{ID: "cpu", Status: "Green"}}})
+	agg.scrapeAll(t.Context())
+	provider.SetMetrics(node1Endpoint, &ScrapedPayload{Node: "node-1", Monitors: []ScrapedMetric{
+		{ID: "cpu", Status: "Green"},
+		{ID: "disk_data", Status: "Red", Value: "92%"},
+	}})
+	agg.scrapeAll(t.Context())
+
+	assert.Empty(t, rec.take(), "a metric that returns with the same status is not a first sighting")
+}
+
+func TestAggregatorForgetsUndiscoveredNode(t *testing.T) {
+	agg, provider, rec := newMetricTestAggregator(ScrapedMetric{ID: "disk_data", Status: "Red", Value: "92%"})
+	agg.scrapeAll(t.Context())
+	require.Len(t, rec.take(), 1)
+
+	provider.SetNodes(nil)
+	agg.scrapeAll(t.Context())
+	_, ok := agg.lastStatus.Load("node-1")
+	assert.False(t, ok, "statuses of a node that is no longer discovered are dropped")
+
+	provider.SetNodes([]NodeEndpoint{{Name: "node-1", Address: "10.0.0.1", Port: 8080}})
+	agg.scrapeAll(t.Context())
+	assert.Len(t, rec.take(), 1, "a returning node is treated as new")
+}
