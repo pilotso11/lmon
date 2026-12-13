@@ -495,15 +495,7 @@ func (l *Loader) Save(config *Config) error {
 		l.v.Set("monitoring.allowedrestartcontainers", config.Monitoring.AllowedRestartContainers)
 	}
 
-	l.v.Set("webhook.enabled", config.Webhook.Enabled)
-	// A webhook URL is a credential, so one from the environment stays out of the file.
-	// Keep the file's own URL so the env value doesn't replace it with the default.
-	if os.Getenv("LMON_WEBHOOK_URL") == "" {
-		l.v.Set("webhook.url", config.Webhook.URL)
-	} else {
-		// Without this the default test URL would be written when the file has none.
-		l.v.Set("webhook.url", fileWebhookURL)
-	}
+	l.saveWebhook(config.Webhook, fileWebhookURL)
 
 	for name, disk := range config.Monitoring.Disk {
 		l.v.Set(fmt.Sprintf("monitoring.disk.%s.path", name), disk.Path)
@@ -703,4 +695,18 @@ func (l *Loader) fileValue(key string) (string, error) {
 		return "", fmt.Errorf("read config before save: %w", err)
 	}
 	return v.GetString(key), nil
+}
+
+// saveWebhook writes the webhook section. A URL from LMON_WEBHOOK_URL is a
+// credential, so the file keeps its own URL instead.
+func (l *Loader) saveWebhook(wh WebhookConfig, fileURL string) {
+	l.v.Set("webhook.enabled", wh.Enabled)
+	// A webhook URL is a credential, so one from the environment stays out of the file.
+	// Keep the file's own URL so the env value doesn't replace it with the default.
+	if os.Getenv("LMON_WEBHOOK_URL") == "" {
+		l.v.Set("webhook.url", wh.URL)
+	} else {
+		// Without this the default test URL would be written when the file has none.
+		l.v.Set("webhook.url", fileURL)
+	}
 }
