@@ -105,7 +105,7 @@ This repository supports MCP (Model Context Protocol) integrations for enhanced 
    - RBAC (ServiceAccounts, ClusterRoles, ClusterRoleBindings)
    - DaemonSet for node agents (host filesystem mounts)
    - Deployment for aggregator (single replica)
-   - Services (ClusterIP for aggregator, headless for node discovery)
+   - Service (ClusterIP for the aggregator; node agents are found by pod label, not by a service)
    - ConfigMaps for node and aggregator configurations
 
 ### Key Design Patterns

@@ -255,9 +255,7 @@ kubectl -n lmon get pods -l app.kubernetes.io/component=aggregator
 kubectl apply -f deploy/kubernetes/service.yaml
 ```
 
-This creates:
-- `lmon-aggregator` — ClusterIP service for the aggregator dashboard (port 8080)
-- `lmon-node` — Headless service for node agent discovery
+This creates `lmon-aggregator`, a ClusterIP service for the aggregator dashboard (port 8080). Node agents need no service: the aggregator finds them by listing pods with the `node_label` selector and scrapes each pod IP directly.
 
 ### Quick Access via Port Forward
 
@@ -537,7 +535,7 @@ kubectl -n lmon rollout restart deployment/lmon-aggregator
 
 - Check the node pod logs: `kubectl -n lmon logs <pod-name>`
 - Verify the pod is healthy: `kubectl -n lmon exec <pod-name> -- wget -qO- http://localhost:8080/healthz`
-- Check the headless service resolves: `kubectl -n lmon run -it --rm debug --image=busybox -- nslookup lmon-node.lmon.svc`
+- Check the aggregator can reach the pod IP: `kubectl -n lmon exec deploy/lmon-aggregator -- wget -qO- http://<pod-ip>:8080/metrics`
 
 ### Aggregator shows "No nodes discovered"
 
