@@ -1263,42 +1263,9 @@ func (s *Server) SetConfig(ctx context.Context, cfg config.MonitoringConfig) err
 		log.Printf("Added Docker %v", newDocker)
 	}
 
-	// Add K8s monitors if Kubernetes is enabled
 	if s.config.Kubernetes.Enabled {
-		for name, i := range cfg.K8sEvents {
-			m, err := s.mapper.NewK8sEvents(ctx, name, i)
-			if err != nil {
-				return err
-			}
-			s.monitor.Add(ctx, m)
-			log.Printf("Added K8s Events %v", m)
-		}
-
-		for name, i := range cfg.K8sNodes {
-			m, err := s.mapper.NewK8sNodes(ctx, name, i)
-			if err != nil {
-				return err
-			}
-			s.monitor.Add(ctx, m)
-			log.Printf("Added K8s Nodes %v", m)
-		}
-
-		for name, i := range cfg.K8sService {
-			m, err := s.mapper.NewK8sService(ctx, name, i)
-			if err != nil {
-				return err
-			}
-			s.monitor.Add(ctx, m)
-			log.Printf("Added K8s Service %v", m)
-		}
-
-		for name, i := range cfg.K8sCNPG {
-			m, err := s.mapper.NewK8sCNPG(ctx, name, i)
-			if err != nil {
-				return err
-			}
-			s.monitor.Add(ctx, m)
-			log.Printf("Added K8s CNPG %v", m)
+		if err := s.addK8sMonitors(ctx, cfg); err != nil {
+			return err
 		}
 	}
 
@@ -1309,4 +1276,44 @@ func (s *Server) SetConfig(ctx context.Context, cfg config.MonitoringConfig) err
 
 	return nil
 
+}
+
+// addK8sMonitors adds the Kubernetes monitors from cfg. The caller holds s.mu.
+func (s *Server) addK8sMonitors(ctx context.Context, cfg config.MonitoringConfig) error {
+	for name, i := range cfg.K8sEvents {
+		m, err := s.mapper.NewK8sEvents(ctx, name, i)
+		if err != nil {
+			return err
+		}
+		s.monitor.Add(ctx, m)
+		log.Printf("Added K8s Events %v", m)
+	}
+
+	for name, i := range cfg.K8sNodes {
+		m, err := s.mapper.NewK8sNodes(ctx, name, i)
+		if err != nil {
+			return err
+		}
+		s.monitor.Add(ctx, m)
+		log.Printf("Added K8s Nodes %v", m)
+	}
+
+	for name, i := range cfg.K8sService {
+		m, err := s.mapper.NewK8sService(ctx, name, i)
+		if err != nil {
+			return err
+		}
+		s.monitor.Add(ctx, m)
+		log.Printf("Added K8s Service %v", m)
+	}
+
+	for name, i := range cfg.K8sCNPG {
+		m, err := s.mapper.NewK8sCNPG(ctx, name, i)
+		if err != nil {
+			return err
+		}
+		s.monitor.Add(ctx, m)
+		log.Printf("Added K8s CNPG %v", m)
+	}
+	return nil
 }

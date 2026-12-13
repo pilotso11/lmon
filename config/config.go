@@ -543,7 +543,36 @@ func (l *Loader) Save(config *Config) error {
 		l.v.Set("database.compact_interval", config.Database.CompactInterval)
 	}
 
-	// Save K8s monitors
+	l.saveK8sMonitors(config)
+
+	// overwrite the config file or create it if it doesn't exist
+	err := l.v.WriteConfig()
+	var configFileNotFoundError viper.ConfigFileNotFoundError
+	ok := errors.As(err, &configFileNotFoundError)
+	if err != nil && ok {
+		err = l.v.SafeWriteConfig()
+	}
+	if err != nil {
+		return fmt.Errorf("error saving config: %w", err)
+	}
+	return nil
+}
+
+// saveMaintenance persists maintenance window config under the given prefix key.
+// It only writes when a cron expression is configured.
+func (l *Loader) saveMaintenance(prefix string, mc MaintenanceConfig) {
+	if mc.Cron != "" {
+		l.v.Set(prefix+".maintenance.cron", mc.Cron)
+		l.v.Set(prefix+".maintenance.duration", mc.Duration)
+	}
+}
+
+func (l *Loader) FilePath() string {
+	return l.v.ConfigFileUsed()
+}
+
+// saveK8sMonitors writes the Kubernetes monitor sections into viper.
+func (l *Loader) saveK8sMonitors(config *Config) {
 	for name, k8sEvents := range config.Monitoring.K8sEvents {
 		l.v.Set(fmt.Sprintf("monitoring.k8sevents.%s.namespaces", name), k8sEvents.Namespaces)
 		l.v.Set(fmt.Sprintf("monitoring.k8sevents.%s.threshold", name), k8sEvents.Threshold)
@@ -590,29 +619,4 @@ func (l *Loader) Save(config *Config) error {
 		}
 		l.v.Set(fmt.Sprintf("monitoring.k8scnpg.%s.alertthreshold", name), alertThreshold)
 	}
-
-	// overwrite the config file or create it if it doesn't exist
-	err := l.v.WriteConfig()
-	var configFileNotFoundError viper.ConfigFileNotFoundError
-	ok := errors.As(err, &configFileNotFoundError)
-	if err != nil && ok {
-		err = l.v.SafeWriteConfig()
-	}
-	if err != nil {
-		return fmt.Errorf("error saving config: %w", err)
-	}
-	return nil
-}
-
-// saveMaintenance persists maintenance window config under the given prefix key.
-// It only writes when a cron expression is configured.
-func (l *Loader) saveMaintenance(prefix string, mc MaintenanceConfig) {
-	if mc.Cron != "" {
-		l.v.Set(prefix+".maintenance.cron", mc.Cron)
-		l.v.Set(prefix+".maintenance.duration", mc.Duration)
-	}
-}
-
-func (l *Loader) FilePath() string {
-	return l.v.ConfigFileUsed()
 }
