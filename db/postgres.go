@@ -129,6 +129,9 @@ func (s *PostgresStore) PurgeOlderThan(ctx context.Context, cutoff time.Time, ba
 	if !s.available.Load() {
 		return 0, nil
 	}
+	if batchSize <= 0 {
+		return 0, nil
+	}
 	var totalDeleted int64
 	for {
 		if ctx.Err() != nil {

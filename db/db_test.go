@@ -708,3 +708,20 @@ func TestRetentionManagerDoubleStart(t *testing.T) {
 	})
 	rm.Stop()
 }
+
+// TestPurgeOlderThanInvalidBatchSize verifies a non-positive batch size returns at once instead of looping forever.
+func TestPurgeOlderThanInvalidBatchSize(t *testing.T) {
+	store := newTestStore(t)
+	now := time.Now().UTC()
+	require.NoError(t, store.SaveSnapshots(t.Context(), []MonitorSnapshot{
+		{RecordedAt: now.Add(-48 * time.Hour), Node: "node1", MonitorID: "disk_root", MonitorType: "disk", Status: "Green"},
+	}))
+
+	for _, batchSize := range []int{0, -1} {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		deleted, err := store.PurgeOlderThan(ctx, now, batchSize)
+		cancel()
+		assert.NoError(t, err, "batchSize %d must not loop until the context times out", batchSize)
+		assert.Equal(t, int64(0), deleted, "batchSize %d", batchSize)
+	}
+}
