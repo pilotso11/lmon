@@ -56,12 +56,12 @@ func TestService_Save(t *testing.T) {
 	assert.Equal(t, "/mnt/disk1", diskCfg.Path)
 	assert.Equal(t, "hdd", diskCfg.Icon)
 	assert.Equal(t, 1, diskCfg.AlertThreshold, "disk alertthreshold should default to 1")
-	
+
 	assert.Equal(t, "http://localhost/health", healthCfg.URL)
 	assert.Equal(t, 401, healthCfg.RespCode)
 	assert.Equal(t, "activity", healthCfg.Icon)
 	assert.Equal(t, 3, healthCfg.AlertThreshold, "healthcheck alertthreshold should be 3")
-	
+
 	assert.Equal(t, "127.0.0.1", pingCfg.Address)
 	assert.Equal(t, "wifi", pingCfg.Icon)
 	assert.Equal(t, 100, pingCfg.AmberThreshold)
