@@ -577,11 +577,11 @@ func TestBackwardCompatibility(t *testing.T) {
 	assert.False(t, cfg.Kubernetes.Enabled)
 	assert.True(t, cfg.Kubernetes.InCluster) // default is true
 	assert.Equal(t, "", cfg.Database.URL)
-	assert.Equal(t, 7, cfg.Database.RetentionDays) // default
-	assert.Equal(t, 1000, cfg.Database.BatchSize)   // default
-	assert.Equal(t, 8080, cfg.Aggregator.NodePort)   // default
+	assert.Equal(t, 7, cfg.Database.RetentionDays)              // default
+	assert.Equal(t, 1000, cfg.Database.BatchSize)               // default
+	assert.Equal(t, 8080, cfg.Aggregator.NodePort)              // default
 	assert.Equal(t, "/metrics", cfg.Aggregator.NodeMetricsPath) // default
-	assert.Equal(t, 30, cfg.Aggregator.ScrapeInterval) // default
+	assert.Equal(t, 30, cfg.Aggregator.ScrapeInterval)          // default
 
 	// Maps should be initialized but empty
 	assert.NotNil(t, cfg.Monitoring.K8sEvents)
@@ -621,10 +621,10 @@ func Test_SanitiseName(t *testing.T) {
 
 func TestMaintenancePtr(t *testing.T) {
 	tests := []struct {
-		name        string
-		mc          MaintenanceConfig
-		expectNil   bool
-		expectCron  string
+		name           string
+		mc             MaintenanceConfig
+		expectNil      bool
+		expectCron     string
 		expectDuration int
 	}{
 		{
@@ -663,9 +663,9 @@ func TestMaintenancePtr(t *testing.T) {
 
 func TestValidateMaintenanceConfig(t *testing.T) {
 	tests := []struct {
-		name      string
-		mc        MaintenanceConfig
-		expectErr bool
+		name        string
+		mc          MaintenanceConfig
+		expectErr   bool
 		errContains string
 	}{
 		{

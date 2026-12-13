@@ -31,7 +31,7 @@ import (
 )
 
 // Default values
-const Icon = "lightning"   // Default icon for k8s events monitors
+const Icon = "lightning"  // Default icon for k8s events monitors
 const Group = "k8sevents" // Group name for k8s events monitors
 
 // PodEvent represents a Kubernetes pod event.

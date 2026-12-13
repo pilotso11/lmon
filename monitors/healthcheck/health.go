@@ -217,21 +217,21 @@ func (d Healthcheck) RestartContainers(ctx context.Context) error {
 	}
 
 	containerList := parseContainerList(d.restartContainers)
-	
+
 	// Filter containers to only those in the allowed list
 	containersToRestart := filterAllowedContainers(containerList, d.allowedRestartContainers)
-	
+
 	// If no allowed containers, return an error
 	if len(containersToRestart) == 0 {
 		return fmt.Errorf("no containers in the restart list are allowed by the global whitelist")
 	}
-	
+
 	// Log if some containers were skipped
 	if len(containersToRestart) < len(containerList) {
 		skipped := findSkippedContainers(containerList, containersToRestart)
 		log.Printf("Warning: Skipping restart of containers not in allowedRestartContainers whitelist: %v", skipped)
 	}
-	
+
 	return d.dockerImpl.RestartContainers(ctx, containersToRestart)
 }
 
@@ -279,13 +279,13 @@ func filterAllowedContainers(containers []string, allowedList []string) []string
 	if len(allowedList) == 0 {
 		return containers
 	}
-	
+
 	// Create a map for fast lookup
 	allowed := make(map[string]bool)
 	for _, c := range allowedList {
 		allowed[c] = true
 	}
-	
+
 	// Filter containers
 	var result []string
 	for _, c := range containers {
@@ -293,7 +293,7 @@ func filterAllowedContainers(containers []string, allowedList []string) []string
 			result = append(result, c)
 		}
 	}
-	
+
 	return result
 }
 
@@ -304,7 +304,7 @@ func findSkippedContainers(original []string, filtered []string) []string {
 	for _, c := range filtered {
 		included[c] = true
 	}
-	
+
 	// Find skipped containers
 	var skipped []string
 	for _, c := range original {
@@ -312,6 +312,6 @@ func findSkippedContainers(original []string, filtered []string) []string {
 			skipped = append(skipped, c)
 		}
 	}
-	
+
 	return skipped
 }

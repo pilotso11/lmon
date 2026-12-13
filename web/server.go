@@ -113,20 +113,20 @@ func (w *customResponseWriter) Header() http.Header {
 // Server encapsulates the HTTP server, configuration, and monitoring services.
 // It manages the lifecycle of the web server, routes, and provides thread-safe access to configuration.
 type Server struct {
-	mu              sync.Mutex        // Mutex to protect concurrent access to config.
-	config          *config.Config    // Application configuration.
-	loader          *config.Loader    // Configuration loader for persisting config changes.
-	monitor         *monitors.Service // Monitoring service for system and custom checks.
-	httpServer      *http.Server      // Underlying HTTP server instance.
-	ctx             context.Context   // Context for server lifecycle and cancellation.
-	router          *http.ServeMux    // HTTP request router.
-	ServerUrl       string            // URL where the server is accessible.
-	mapper          mapper.Mapper     // Mapper for creating monitor implementations from config.
-	listener        net.Listener      // Network listener for incoming connections.
-	store           db.Store          // Optional database store for metrics persistence.
+	mu              sync.Mutex         // Mutex to protect concurrent access to config.
+	config          *config.Config     // Application configuration.
+	loader          *config.Loader     // Configuration loader for persisting config changes.
+	monitor         *monitors.Service  // Monitoring service for system and custom checks.
+	httpServer      *http.Server       // Underlying HTTP server instance.
+	ctx             context.Context    // Context for server lifecycle and cancellation.
+	router          *http.ServeMux     // HTTP request router.
+	ServerUrl       string             // URL where the server is accessible.
+	mapper          mapper.Mapper      // Mapper for creating monitor implementations from config.
+	listener        net.Listener       // Network listener for incoming connections.
+	store           db.Store           // Optional database store for metrics persistence.
 	writer          *db.BufferedWriter // Optional buffered writer for async DB writes.
-	snapshotStarted bool              // Guards against multiple startSnapshotWriter calls.
-	wg              sync.WaitGroup    // Tracks background goroutines for clean shutdown.
+	snapshotStarted bool               // Guards against multiple startSnapshotWriter calls.
+	wg              sync.WaitGroup     // Tracks background goroutines for clean shutdown.
 }
 
 // NewServerWithContext creates a new Server instance using the provided context, configuration,
@@ -389,7 +389,7 @@ func (s *Server) pushToWebhook(ctx context.Context, m monitors.Monitor, prev mon
 	wh := s.config.Webhook
 	s.mu.Unlock()
 	if wh.Enabled {
-timestamp := time.Now().UTC().Format("15:04:05 UTC")
+		timestamp := time.Now().UTC().Format("15:04:05 UTC")
 		msg := fmt.Sprintf("%s: %s %s [ %s ] (%s)", m.DisplayName(), result.Status.String(), getResultArrow(prev, result), result.Value, timestamp)
 		go func() {
 			err := webhook.Send(ctx, wh.URL, msg)

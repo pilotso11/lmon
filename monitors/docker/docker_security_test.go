@@ -61,7 +61,7 @@ func TestMonitor_Restart_WithWhitelist(t *testing.T) {
 			require.NoError(t, err)
 
 			err = m.Restart(context.Background())
-			
+
 			if tt.expectError {
 				assert.Error(t, err)
 				assert.Contains(t, err.Error(), "no containers in the restart list are allowed")

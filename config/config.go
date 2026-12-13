@@ -118,8 +118,8 @@ type PingConfig struct {
 
 // DockerConfig represents Docker container monitoring configuration
 type DockerConfig struct {
-	Containers     string            // Space or comma-separated list of container names/IDs
-	Threshold      int               // Max restart count threshold before alerting
+	Containers     string // Space or comma-separated list of container names/IDs
+	Threshold      int    // Max restart count threshold before alerting
 	Icon           string
 	AlertThreshold int               // Number of consecutive failures before triggering alert (default: 1)
 	Maintenance    MaintenanceConfig // Optional scheduled maintenance window
@@ -167,7 +167,7 @@ type WebhookConfig struct {
 // KubernetesConfig represents Kubernetes integration configuration
 type KubernetesConfig struct {
 	Enabled    bool
-	InCluster  bool   `mapstructure:"in_cluster"`
+	InCluster  bool `mapstructure:"in_cluster"`
 	Kubeconfig string
 	Namespace  string
 }

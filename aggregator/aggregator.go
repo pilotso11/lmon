@@ -62,9 +62,9 @@ type Aggregator struct {
 	metricsPath    string
 	scrapeInterval time.Duration
 	push           PushFunc
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
-	startOnce sync.Once
+	cancel         context.CancelFunc
+	wg             sync.WaitGroup
+	startOnce      sync.Once
 }
 
 // NewAggregator creates a new Aggregator with the given configuration.

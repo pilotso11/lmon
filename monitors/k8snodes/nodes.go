@@ -28,7 +28,7 @@ import (
 )
 
 // Default values
-const Icon = "hdd-rack"   // Default icon for k8s nodes monitors
+const Icon = "hdd-rack"  // Default icon for k8s nodes monitors
 const Group = "k8snodes" // Group name for k8s nodes monitors
 
 // NodeStatus represents the status of a Kubernetes node.

@@ -24,7 +24,7 @@ func TestK8sProvider_GetFailureEvents_ReturnsEventsInWindow(t *testing.T) {
 			Reason:         "CrashLoopBackOff",
 			Message:        "Back-off restarting",
 			InvolvedObject: corev1.ObjectReference{Name: "pod-1"},
-			LastTimestamp:   metav1.NewTime(now.Add(-30 * time.Second)),
+			LastTimestamp:  metav1.NewTime(now.Add(-30 * time.Second)),
 		},
 	)
 
@@ -47,7 +47,7 @@ func TestK8sProvider_GetFailureEvents_FiltersNonFailureReasons(t *testing.T) {
 			Reason:         "Scheduled",
 			Message:        "Successfully assigned",
 			InvolvedObject: corev1.ObjectReference{Name: "pod-1"},
-			LastTimestamp:   metav1.NewTime(now.Add(-10 * time.Second)),
+			LastTimestamp:  metav1.NewTime(now.Add(-10 * time.Second)),
 		},
 		&corev1.Event{
 			ObjectMeta:     metav1.ObjectMeta{Name: "evt-pulling", Namespace: "default"},
@@ -55,7 +55,7 @@ func TestK8sProvider_GetFailureEvents_FiltersNonFailureReasons(t *testing.T) {
 			Reason:         "Pulling",
 			Message:        "Pulling image",
 			InvolvedObject: corev1.ObjectReference{Name: "pod-2"},
-			LastTimestamp:   metav1.NewTime(now.Add(-10 * time.Second)),
+			LastTimestamp:  metav1.NewTime(now.Add(-10 * time.Second)),
 		},
 	)
 
@@ -73,7 +73,7 @@ func TestK8sProvider_GetFailureEvents_FiltersOutsideWindow(t *testing.T) {
 			Reason:         "CrashLoopBackOff",
 			Message:        "Old crash",
 			InvolvedObject: corev1.ObjectReference{Name: "pod-1"},
-			LastTimestamp:   metav1.NewTime(time.Now().Add(-1 * time.Hour)),
+			LastTimestamp:  metav1.NewTime(time.Now().Add(-1 * time.Hour)),
 		},
 	)
 
@@ -118,7 +118,7 @@ func TestK8sProvider_GetFailureEvents_AllFailureReasons(t *testing.T) {
 			Reason:         reason,
 			Message:        fmt.Sprintf("msg-%s", reason),
 			InvolvedObject: corev1.ObjectReference{Name: fmt.Sprintf("pod-%d", i)},
-			LastTimestamp:   metav1.NewTime(now.Add(-10 * time.Second)),
+			LastTimestamp:  metav1.NewTime(now.Add(-10 * time.Second)),
 		})
 	}
 

@@ -80,15 +80,15 @@ type PushFunc func(ctx context.Context, m Monitor, prev, result Result)
 // Service manages the lifecycle of monitors, periodic checks, and result storage.
 // It is safe for concurrent use.
 type Service struct {
-	period         *common.AtomicDuration
-	timeout        *common.AtomicDuration
-	monitors       *xsync.Map[string, Monitor]                // Map of monitor names to Monitor instances
-	result         *xsync.Map[string, Result]
-	failureCount   *xsync.MapOf[string, *atomic.Int64]        // Track consecutive failures per monitor (atomic to avoid races)
-	maintenance    *xsync.Map[string, *config.MaintenanceConfig] // Optional maintenance windows per monitor
-	cancel         context.CancelFunc
-	push           PushFunc
-	wg             sync.WaitGroup
+	period       *common.AtomicDuration
+	timeout      *common.AtomicDuration
+	monitors     *xsync.Map[string, Monitor] // Map of monitor names to Monitor instances
+	result       *xsync.Map[string, Result]
+	failureCount *xsync.MapOf[string, *atomic.Int64]           // Track consecutive failures per monitor (atomic to avoid races)
+	maintenance  *xsync.Map[string, *config.MaintenanceConfig] // Optional maintenance windows per monitor
+	cancel       context.CancelFunc
+	push         PushFunc
+	wg           sync.WaitGroup
 }
 
 // NewService creates a new monitoring Service.
@@ -159,9 +159,9 @@ func (s *Service) Remove(m Monitor) error {
 		return ErrNotFound{Name: name}
 	}
 	s.monitors.Delete(name)
-	s.result.Delete(name)         // Remove any pending result immediately
-	s.failureCount.Delete(name)   // Remove failure count
-	s.maintenance.Delete(name)    // Remove maintenance window
+	s.result.Delete(name)       // Remove any pending result immediately
+	s.failureCount.Delete(name) // Remove failure count
+	s.maintenance.Delete(name)  // Remove maintenance window
 	return nil
 }
 
@@ -261,19 +261,19 @@ func (s *Service) checkStoreAndPush(ctx context.Context, m Monitor, result Resul
 	result.Group = m.Group()
 	prev, ok := s.result.Load(m.Name()) // get previous result
 	s.result.Store(m.Name(), result)
-	
+
 	// Determine if this is a failure (non-green status)
 	isFailure := result.Status != RAGGreen
-	
+
 	// Get or create atomic counter for this monitor
 	counter, _ := s.failureCount.LoadOrStore(m.Name(), &atomic.Int64{})
-	
+
 	// Get the alert threshold for this monitor
 	threshold := m.AlertThreshold()
-	
+
 	// Check current count before updating
 	prevCount := counter.Load()
-	
+
 	var currentCount int64
 	if isFailure {
 		// Atomically increment failure count
@@ -283,7 +283,7 @@ func (s *Service) checkStoreAndPush(ctx context.Context, m Monitor, result Resul
 		counter.Store(0)
 		currentCount = 0
 	}
-	
+
 	shouldAlert := false
 	if s.push != nil {
 		// Case 1: Recovery to Green. Alert if we had previously reached the alert threshold
@@ -297,7 +297,7 @@ func (s *Service) checkStoreAndPush(ctx context.Context, m Monitor, result Resul
 			shouldAlert = true
 		}
 	}
-	
+
 	if shouldAlert {
 		s.push(ctx, m, prev, result)
 	}

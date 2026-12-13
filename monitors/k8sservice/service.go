@@ -33,7 +33,7 @@ import (
 )
 
 // Default values
-const Icon = "globe"        // Default icon for k8s service monitors
+const Icon = "globe"       // Default icon for k8s service monitors
 const Group = "k8sservice" // Group name for k8s service monitors
 
 // PodEndpoint represents a pod behind a Kubernetes service.

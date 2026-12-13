@@ -32,8 +32,8 @@ type UIResult struct {
 
 // Find icon and add it to the result.
 func newUIResult(id string, item monitors.Result, c *config.Config, failureCount int) UIResult {
-	icon := "folder" // default icon if no specific icon is found
-	threshold := 0   // default threshold if not set
+	icon := "folder"    // default icon if no specific icon is found
+	threshold := 0      // default threshold if not set
 	alertThreshold := 1 // default alert threshold
 	typeLabel := ""
 	hasRestartContainers := false

@@ -482,7 +482,7 @@ func TestPingMonitorStatusTransitionsAndWebhook(t *testing.T) {
 	// No new webhook for Amber -> Red transition (both are failures)
 	// The last webhook message should still be "Amber"
 	assert.Contains(t, hook.LastMessage.Load(), "Amber", "webhook should still contain last Amber message")
-	
+
 	// Recovery to Green should trigger a webhook
 	s.mapper.Impls.Ping.ResponseMs.Store(50)
 	s.mapper.Impls.Ping.Err.Store(nil)
@@ -491,7 +491,7 @@ func TestPingMonitorStatusTransitionsAndWebhook(t *testing.T) {
 	stats = map[string]monitors.Result{}
 	_ = json.Unmarshal([]byte(body), &stats)
 	assert.Equal(t, monitors.RAGGreen.String(), stats["ping_"+id].Status.String(), "should see green status")
-	
+
 	assert.Eventually(t, func() bool {
 		return hook.LastMessage.Load() != "" &&
 			strings.Contains(hook.LastMessage.Load(), "Green")
