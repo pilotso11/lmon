@@ -384,30 +384,14 @@ func getResultArrow(prev monitors.Result, result monitors.Result) any {
 	}
 }
 
-// pushToWebhook asynchronously sends a notification to the configured webhook URL
-// when a monitor's result changes. The payload includes a summary message with timestamp.
-func (s *Server) pushToWebhook(ctx context.Context, m monitors.Monitor, prev monitors.Result, result monitors.Result) {
-	// Do this in a goroutine because we need to relock to access config.
-	s.mu.Lock()
-	wh := s.config.Webhook
-	s.mu.Unlock()
-	if wh.Enabled {
-		msg := fmt.Sprintf("%s: %s %s [ %s ] (%s)", m.DisplayName(), result.Status.String(), getResultArrow(prev, result), result.Value, webhookTimestamp())
-		sendWebhookAsync(ctx, wh.URL, msg)
-	}
+// pushToWebhook sends a notification to the configured webhook when a
+// monitor's result changes. The message includes a timestamp.
+func (s *Server) pushToWebhook(_ context.Context, m monitors.Monitor, prev monitors.Result, result monitors.Result) {
+	s.SendWebhook(fmt.Sprintf("%s: %s %s [ %s ] (%s)", m.DisplayName(), result.Status.String(), getResultArrow(prev, result), result.Value, webhookTimestamp()))
 }
 
 func webhookTimestamp() string {
 	return time.Now().UTC().Format("15:04:05 UTC")
-}
-
-func sendWebhookAsync(ctx context.Context, url string, msg string) {
-	go func() {
-		err := webhook.Send(ctx, url, msg)
-		if err != nil {
-			log.Printf("sendWebhook:%s:  %v", url, err)
-		}
-	}()
 }
 
 // SendWebhook asynchronously sends msg to the configured webhook if it is enabled.
@@ -415,9 +399,15 @@ func (s *Server) SendWebhook(msg string) {
 	s.mu.Lock()
 	wh := s.config.Webhook
 	s.mu.Unlock()
-	if wh.Enabled {
-		sendWebhookAsync(s.ctx, wh.URL, msg)
+	if !wh.Enabled {
+		return
 	}
+	go func() {
+		err := webhook.Send(s.ctx, wh.URL, msg)
+		if err != nil {
+			log.Printf("SendWebhook:%s:  %v", wh.URL, err)
+		}
+	}()
 }
 
 // PushNodeAvailability sends a webhook when a node agent becomes unavailable or recovers.

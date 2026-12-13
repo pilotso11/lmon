@@ -9,9 +9,11 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"lmon/aggregator"
 	"lmon/config"
+	"lmon/monitors"
 )
 
 // TestAggregatorHandler verifies the aggregator handler renders correctly with node data.
@@ -220,4 +222,23 @@ func TestSendWebhookDisabled(t *testing.T) {
 	s.SendWebhook("should not be sent")
 	time.Sleep(50 * time.Millisecond)
 	assert.Equal(t, int32(0), hook.Cnt.Load())
+}
+
+func TestPushToWebhookUsesSharedSender(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, hook := StartTestServer(ctx, t, "")
+	s.Start(ctx)
+	m, err := s.mapper.NewDisk(ctx, "data", config.DiskConfig{Path: "/mnt/data", Threshold: 80})
+	require.NoError(t, err)
+
+	s.pushToWebhook(ctx, m, monitors.Result{}, monitors.Result{Status: monitors.RAGRed, Value: "92%"})
+	time.Sleep(50 * time.Millisecond)
+	assert.Equal(t, int32(0), hook.Cnt.Load(), "disabled webhook sends nothing")
+
+	enableTestWebhook(ctx, t, s)
+	s.pushToWebhook(ctx, m, monitors.Result{Status: monitors.RAGGreen}, monitors.Result{Status: monitors.RAGRed, Value: "92%"})
+	assert.Eventually(t, func() bool {
+		return strings.HasPrefix(hook.LastMessage.Load(), m.DisplayName()+": Red ↘ [ 92% ] (")
+	}, time.Second, 10*time.Millisecond, "got %q", hook.LastMessage.Load())
 }
