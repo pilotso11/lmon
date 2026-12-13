@@ -143,3 +143,21 @@ func Test_CreateK8sClientsDisabled(t *testing.T) {
 		Enabled: true, Kubeconfig: "/nonexistent/kubeconfig",
 	}}), "creation failure is not fatal")
 }
+
+func Test_Main_AggregatorMode(t *testing.T) {
+	t.Setenv("LMON_WEB_PORT", "0")
+	t.Setenv("LMON_MODE", "aggregator")
+	logWriter = &common.AtomicWriter{}
+
+	go main()
+
+	time.Sleep(200 * time.Millisecond)
+
+	_ = syscall.Kill(syscall.Getpid(), syscall.SIGINT)
+
+	time.Sleep(200 * time.Millisecond)
+
+	logOutput := logWriter.String()
+	assert.Contains(t, logOutput, "Starting aggregator mode")
+	assert.Contains(t, logOutput, "Aggregator shutdown complete")
+}

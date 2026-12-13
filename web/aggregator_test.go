@@ -141,15 +141,28 @@ func TestSetupAggregatorRoutes(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	provider := aggregator.NewMockProvider(nil, nil)
+	nodes := []aggregator.NodeEndpoint{{Name: "node-agg-1", Address: "10.0.0.1", Port: 8080}}
+	provider := aggregator.NewMockProvider(nodes, nil)
 	agg := aggregator.NewAggregator(provider, "app=lmon", 8080, "/metrics", time.Minute, nil)
 	agg.Start(ctx)
 	defer agg.Stop()
 
-	s := &Server{config: &config.Config{}, router: http.NewServeMux()}
+	// Build the server the way main does, so routes from setupRoutes already exist.
+	s, _ := StartTestServer(ctx, t, "")
 	assert.NotPanics(t, func() {
 		s.SetupAggregatorRoutes(agg)
 	})
+	s.Start(ctx)
+
+	assert.Eventually(t, func() bool { return len(agg.Results()) == 1 }, time.Second, 10*time.Millisecond)
+	for _, path := range []string{"/", "/index.html"} {
+		resp, body := GetTestRequest(ctx, t, s, path)
+		assert.Equal(t, http.StatusOK, resp.StatusCode, path)
+		assert.Contains(t, body, "node-agg-1", "%s serves the aggregator view", path)
+	}
+	// Other pages still use the normal templates.
+	resp, _ := GetTestRequest(ctx, t, s, "/config")
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
 }
 
 func enableTestWebhook(ctx context.Context, t *testing.T, s *Server) {

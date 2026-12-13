@@ -78,8 +78,10 @@ func (s *Server) handleAggregator(agg *aggregator.Aggregator) http.HandlerFunc {
 	}
 }
 
-// SetupAggregatorRoutes registers the aggregator-specific routes on the server.
+// SetupAggregatorRoutes makes "/" and "/index.html" serve the aggregator view.
+// The routes are already registered by setupRoutes; registering them again
+// would make http.ServeMux panic, so only the handler is swapped.
 func (s *Server) SetupAggregatorRoutes(agg *aggregator.Aggregator) {
-	s.router.HandleFunc("GET /", s.handleAggregator(agg))
-	s.router.HandleFunc("GET /index.html", s.handleAggregator(agg))
+	h := s.handleAggregator(agg)
+	s.dashboard.Store(&h)
 }

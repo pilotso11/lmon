@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"lmon/aggregator"
@@ -129,6 +130,9 @@ type Server struct {
 	writer          *db.BufferedWriter // Optional buffered writer for async DB writes.
 	snapshotStarted bool               // Guards against multiple startSnapshotWriter calls.
 	wg              sync.WaitGroup     // Tracks background goroutines for clean shutdown.
+	// dashboard serves "/" and "/index.html". It is swapped for the aggregator
+	// view after routes are registered, while requests may be in flight.
+	dashboard atomic.Pointer[http.HandlerFunc]
 }
 
 // NewServerWithContext creates a new Server instance using the provided context, configuration,
@@ -321,6 +325,10 @@ func (s *Server) SetWriter(writer *db.BufferedWriter) {
 	s.writer = writer
 }
 
+func (s *Server) serveDashboard(w http.ResponseWriter, r *http.Request) {
+	(*s.dashboard.Load())(w, r)
+}
+
 // setupRoutes registers all HTTP endpoints and their handlers for the web server.
 // This includes static assets, health checks, dashboard pages, and API endpoints for monitoring and configuration.
 func (s *Server) setupRoutes(ctx context.Context) {
@@ -340,8 +348,10 @@ func (s *Server) setupRoutes(ctx context.Context) {
 	s.router.HandleFunc("POST /testhook", s.handleTestWebhook(ctx))
 
 	// Main dashboard and configuration pages
-	s.router.HandleFunc("GET /", templateHandler)
-	s.router.HandleFunc("GET /index.html", templateHandler)
+	dashboard := http.HandlerFunc(templateHandler)
+	s.dashboard.Store(&dashboard)
+	s.router.HandleFunc("GET /", s.serveDashboard)
+	s.router.HandleFunc("GET /index.html", s.serveDashboard)
 	s.router.HandleFunc("GET /config", templateHandler)
 	s.router.HandleFunc("GET /mobile", templateHandler)
 
