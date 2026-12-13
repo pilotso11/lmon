@@ -215,3 +215,57 @@ func TestK8sPodLister_OnePodPerNode(t *testing.T) {
 	assert.Equal(t, "node-a", endpoints[0].Name)
 	assert.Equal(t, "10.0.0.2", endpoints[0].Address, "newest pod wins")
 }
+
+func TestK8sPodLister_PrefersReadyPodOnNode(t *testing.T) {
+	now := time.Now()
+	pod := func(name, ip string, age time.Duration, ready bool) *corev1.Pod {
+		status := corev1.ConditionFalse
+		if ready {
+			status = corev1.ConditionTrue
+		}
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "lmon", Labels: map[string]string{"app": "lmon"},
+				CreationTimestamp: metav1.NewTime(now.Add(-age))},
+			Spec: corev1.PodSpec{NodeName: "node-a"},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: ip,
+				Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: status}}},
+		}
+	}
+
+	tests := []struct {
+		name   string
+		pods   []runtime.Object
+		wantIP string
+	}{
+		{
+			name:   "ready old pod beats unready new pod",
+			pods:   []runtime.Object{pod("old", "10.0.0.1", time.Hour, true), pod("new", "10.0.0.2", 0, false)},
+			wantIP: "10.0.0.1",
+		},
+		{
+			name:   "unready new pod listed first still loses to ready pod",
+			pods:   []runtime.Object{pod("new", "10.0.0.2", 0, false), pod("old", "10.0.0.1", time.Hour, true)},
+			wantIP: "10.0.0.1",
+		},
+		{
+			name: "newest of several ready pods",
+			pods: []runtime.Object{pod("a", "10.0.0.1", 2*time.Hour, true), pod("b", "10.0.0.2", time.Hour, true),
+				pod("c", "10.0.0.3", 0, false)},
+			wantIP: "10.0.0.2",
+		},
+		{
+			name:   "no ready pods falls back to newest",
+			pods:   []runtime.Object{pod("old", "10.0.0.1", time.Hour, false), pod("new", "10.0.0.2", 0, false)},
+			wantIP: "10.0.0.2",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			endpoints, err := NewK8sPodLister(fake.NewSimpleClientset(tt.pods...), "lmon").ListPods(t.Context(), "app=lmon")
+			require.NoError(t, err)
+			require.Len(t, endpoints, 1)
+			assert.Equal(t, "node-a", endpoints[0].Name)
+			assert.Equal(t, tt.wantIP, endpoints[0].Address)
+		})
+	}
+}
