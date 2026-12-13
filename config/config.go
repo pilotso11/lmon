@@ -455,6 +455,7 @@ func (l *Loader) setDefaults() {
 func (l *Loader) Save(config *Config) error {
 	// Write from a fresh viper without env bindings: viper writes bound env
 	// values into the file, and LMON_DATABASE_URL and LMON_WEBHOOK_URL hold secrets.
+	fileWebhookURL := l.fileValue("webhook.url")
 	l.v = viper.New()
 	l.initWithoutEnv()
 	defer l.bindEnv()
@@ -489,8 +490,11 @@ func (l *Loader) Save(config *Config) error {
 
 	l.v.Set("webhook.enabled", config.Webhook.Enabled)
 	// A webhook URL is a credential, so one from the environment stays out of the file.
+	// Keep the file's own URL so the env value doesn't replace it with the default.
 	if os.Getenv("LMON_WEBHOOK_URL") == "" {
 		l.v.Set("webhook.url", config.Webhook.URL)
+	} else if fileWebhookURL != "" {
+		l.v.Set("webhook.url", fileWebhookURL)
 	}
 
 	for name, disk := range config.Monitoring.Disk {
@@ -659,6 +663,8 @@ func (l *Loader) saveClusterSettings(config *Config) {
 		// A URL from the environment can hold a password, so keep it out of the file.
 		if os.Getenv("LMON_DATABASE_URL") == "" {
 			l.v.Set("database.url", config.Database.URL)
+		} else if fileURL := l.fileValue("database.url"); fileURL != "" {
+			l.v.Set("database.url", fileURL)
 		}
 		l.v.Set("database.retention_days", config.Database.RetentionDays)
 		l.v.Set("database.batch_size", config.Database.BatchSize)
@@ -669,4 +675,18 @@ func (l *Loader) saveClusterSettings(config *Config) {
 	}
 
 	l.saveK8sMonitors(config)
+}
+
+// fileValue returns key as stored in the config file, ignoring env and defaults.
+func (l *Loader) fileValue(key string) string {
+	v := viper.New()
+	v.SetConfigType(l.cfgType)
+	v.SetConfigName(l.name)
+	for _, path := range l.paths {
+		v.AddConfigPath(path)
+	}
+	if err := v.ReadInConfig(); err != nil {
+		return ""
+	}
+	return v.GetString(key)
 }

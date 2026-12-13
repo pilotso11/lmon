@@ -857,3 +857,26 @@ func TestSaveKeepsAggregatorSection(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 15, reloaded.Aggregator.ScrapeInterval)
 }
+
+// TestSaveKeepsFileURLsWhenEnvOverrides verifies that an env override does not
+// replace the file's own URLs with defaults or drop them on save.
+func TestSaveKeepsFileURLsWhenEnvOverrides(t *testing.T) {
+	dir := t.TempDir()
+	testFile := strings.Join([]string{dir, "test.yaml"}, string(os.PathSeparator))
+	file := "webhook:\n    url: https://hooks.example/file\ndatabase:\n    url: postgres://file@db/lmon\n"
+	require.NoError(t, os.WriteFile(testFile, []byte(file), 0644))
+	t.Setenv("LMON_WEBHOOK_URL", "https://hooks.example/env")
+	t.Setenv("LMON_DATABASE_URL", "postgres://env@db/lmon")
+
+	l := NewLoader("test.yaml", []string{dir})
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	require.NoError(t, l.Save(cfg))
+
+	saved, err := os.ReadFile(testFile)
+	require.NoError(t, err)
+	assert.Contains(t, string(saved), "https://hooks.example/file")
+	assert.Contains(t, string(saved), "postgres://file@db/lmon")
+	assert.NotContains(t, string(saved), "env")
+	assert.NotContains(t, string(saved), "testhook")
+}
