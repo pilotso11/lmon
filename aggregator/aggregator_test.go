@@ -376,17 +376,18 @@ func TestAggregatorMetricMissingFromOneScrapeKeepsStatus(t *testing.T) {
 	assert.Empty(t, rec.take(), "a metric that returns with the same status is not a first sighting")
 }
 
-func TestAggregatorForgetsUndiscoveredNode(t *testing.T) {
+func TestAggregatorKeepsHistoryOfUndiscoveredNode(t *testing.T) {
 	agg, provider, rec := newMetricTestAggregator(ScrapedMetric{ID: "disk_data", Status: "Red", Value: "92%"})
 	agg.scrapeAll(t.Context())
 	require.Len(t, rec.take(), 1)
 
+	// A rollout gap: the node drops out of discovery for one scrape.
 	provider.SetNodes(nil)
 	agg.scrapeAll(t.Context())
 	_, ok := agg.lastStatus.Load("node-1")
-	assert.False(t, ok, "statuses of a node that is no longer discovered are dropped")
+	assert.True(t, ok, "history survives a missed discovery")
 
 	provider.SetNodes([]NodeEndpoint{{Name: "node-1", Address: "10.0.0.1", Port: 8080}})
 	agg.scrapeAll(t.Context())
-	assert.Len(t, rec.take(), 1, "a returning node is treated as new")
+	assert.Empty(t, rec.take(), "a returning node does not re-alert unchanged metrics")
 }

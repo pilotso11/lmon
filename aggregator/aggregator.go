@@ -71,6 +71,8 @@ type Aggregator struct {
 	metricPush     MetricPushFunc
 	// lastStatus maps node name to metric ID to the last status seen in a
 	// successful scrape. Each node is scraped by one goroutine at a time.
+	// Entries are kept when a node drops out of discovery so a rollout gap
+	// does not re-alert; node names are stable, so the map stays bounded.
 	lastStatus *xsync.Map[string, map[string]string]
 	cancel     context.CancelFunc
 	wg         sync.WaitGroup
@@ -173,7 +175,6 @@ func (a *Aggregator) scrapeAll(ctx context.Context) {
 			}
 		}
 		if !found {
-			a.lastStatus.Delete(name)
 			if result.Available {
 				a.results.Store(name, NodeResult{
 					Node:      name,
