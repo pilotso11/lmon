@@ -455,7 +455,14 @@ func (l *Loader) setDefaults() {
 func (l *Loader) Save(config *Config) error {
 	// Write from a fresh viper without env bindings: viper writes bound env
 	// values into the file, and LMON_DATABASE_URL and LMON_WEBHOOK_URL hold secrets.
-	fileWebhookURL := l.fileValue("webhook.url")
+	fileWebhookURL, err := l.fileValue("webhook.url")
+	if err != nil {
+		return err
+	}
+	fileDatabaseURL, err := l.fileValue("database.url")
+	if err != nil {
+		return err
+	}
 	l.v = viper.New()
 	l.initWithoutEnv()
 	defer l.bindEnv()
@@ -493,7 +500,8 @@ func (l *Loader) Save(config *Config) error {
 	// Keep the file's own URL so the env value doesn't replace it with the default.
 	if os.Getenv("LMON_WEBHOOK_URL") == "" {
 		l.v.Set("webhook.url", config.Webhook.URL)
-	} else if fileWebhookURL != "" {
+	} else {
+		// Without this the default test URL would be written when the file has none.
 		l.v.Set("webhook.url", fileWebhookURL)
 	}
 
@@ -554,10 +562,10 @@ func (l *Loader) Save(config *Config) error {
 		l.saveMaintenance(fmt.Sprintf("monitoring.docker.%s", name), docker.Maintenance)
 	}
 
-	l.saveClusterSettings(config)
+	l.saveClusterSettings(config, fileDatabaseURL)
 
 	// overwrite the config file or create it if it doesn't exist
-	err := l.v.WriteConfig()
+	err = l.v.WriteConfig()
 	var configFileNotFoundError viper.ConfigFileNotFoundError
 	ok := errors.As(err, &configFileNotFoundError)
 	if err != nil && ok {
@@ -634,7 +642,7 @@ func (l *Loader) saveK8sMonitors(config *Config) {
 
 // saveClusterSettings writes the Kubernetes, aggregator, database and k8s
 // monitor sections into viper.
-func (l *Loader) saveClusterSettings(config *Config) {
+func (l *Loader) saveClusterSettings(config *Config, fileDatabaseURL string) {
 	// Save Kubernetes config if enabled
 	if config.Kubernetes.Enabled {
 		l.v.Set("kubernetes.enabled", config.Kubernetes.Enabled)
@@ -663,8 +671,8 @@ func (l *Loader) saveClusterSettings(config *Config) {
 		// A URL from the environment can hold a password, so keep it out of the file.
 		if os.Getenv("LMON_DATABASE_URL") == "" {
 			l.v.Set("database.url", config.Database.URL)
-		} else if fileURL := l.fileValue("database.url"); fileURL != "" {
-			l.v.Set("database.url", fileURL)
+		} else if fileDatabaseURL != "" {
+			l.v.Set("database.url", fileDatabaseURL)
 		}
 		l.v.Set("database.retention_days", config.Database.RetentionDays)
 		l.v.Set("database.batch_size", config.Database.BatchSize)
@@ -677,8 +685,10 @@ func (l *Loader) saveClusterSettings(config *Config) {
 	l.saveK8sMonitors(config)
 }
 
-// fileValue returns key as stored in the config file, ignoring env and defaults.
-func (l *Loader) fileValue(key string) string {
+// fileValue returns key as stored in the config file, ignoring env and
+// defaults. A missing file gives "". Any other read error is returned so Save
+// does not overwrite a file it could not read.
+func (l *Loader) fileValue(key string) (string, error) {
 	v := viper.New()
 	v.SetConfigType(l.cfgType)
 	v.SetConfigName(l.name)
@@ -686,7 +696,11 @@ func (l *Loader) fileValue(key string) string {
 		v.AddConfigPath(path)
 	}
 	if err := v.ReadInConfig(); err != nil {
-		return ""
+		var notFound viper.ConfigFileNotFoundError
+		if errors.As(err, &notFound) {
+			return "", nil
+		}
+		return "", fmt.Errorf("read config before save: %w", err)
 	}
-	return v.GetString(key)
+	return v.GetString(key), nil
 }

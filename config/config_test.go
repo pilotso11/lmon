@@ -880,3 +880,36 @@ func TestSaveKeepsFileURLsWhenEnvOverrides(t *testing.T) {
 	assert.NotContains(t, string(saved), "env")
 	assert.NotContains(t, string(saved), "testhook")
 }
+
+// TestSaveEnvWebhookWithoutFileURL verifies an env URL with no URL in the file
+// does not write the default test URL.
+func TestSaveEnvWebhookWithoutFileURL(t *testing.T) {
+	dir := t.TempDir()
+	testFile := strings.Join([]string{dir, "test.yaml"}, string(os.PathSeparator))
+	require.NoError(t, os.WriteFile(testFile, []byte("web:\n    port: 8080\n"), 0644))
+	t.Setenv("LMON_WEBHOOK_URL", "https://hooks.example/env")
+
+	l := NewLoader("test.yaml", []string{dir})
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	require.NoError(t, l.Save(cfg))
+
+	saved, err := os.ReadFile(testFile)
+	require.NoError(t, err)
+	assert.NotContains(t, string(saved), "testhook")
+}
+
+// TestSaveFailsOnUnparsableFile verifies Save refuses to overwrite a file it cannot read.
+func TestSaveFailsOnUnparsableFile(t *testing.T) {
+	dir := t.TempDir()
+	testFile := strings.Join([]string{dir, "test.yaml"}, string(os.PathSeparator))
+	l := NewLoader("test.yaml", []string{dir})
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(testFile, []byte("webhook: [unclosed\n"), 0644))
+
+	require.Error(t, l.Save(cfg))
+	saved, err := os.ReadFile(testFile)
+	require.NoError(t, err)
+	assert.Equal(t, "webhook: [unclosed\n", string(saved))
+}
