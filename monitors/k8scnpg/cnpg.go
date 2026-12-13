@@ -33,6 +33,7 @@ import (
 	"sync"
 	"time"
 
+	"lmon/common"
 	"lmon/config"
 	"lmon/monitors"
 )
@@ -142,19 +143,9 @@ func NewMonitor(name, namespaces string, maxBackupAge int, icon string, alertThr
 	}
 }
 
-func splitNamespaces(namespaces string) []string {
-	var result []string
-	for _, ns := range strings.Split(namespaces, ",") {
-		if ns = strings.TrimSpace(ns); ns != "" {
-			result = append(result, ns)
-		}
-	}
-	return result
-}
-
 // Check checks all matching clusters and returns the monitor result.
 func (m Monitor) Check(ctx context.Context) monitors.Result {
-	clusters, err := m.impl.GetClusters(ctx, splitNamespaces(m.namespaces))
+	clusters, err := m.impl.GetClusters(ctx, common.SplitCSV(m.namespaces))
 	if err != nil {
 		return monitors.Result{
 			Status:      monitors.RAGError,

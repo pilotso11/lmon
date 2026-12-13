@@ -158,3 +158,34 @@ func TestK8sProvider_GetFailureEvents_APIError(t *testing.T) {
 	assert.Contains(t, err.Error(), "list events:")
 	assert.Contains(t, err.Error(), "api server unavailable")
 }
+
+func TestCheck_CommaSeparatedNamespaces(t *testing.T) {
+	now := time.Now()
+	event := func(namespace, pod string) *corev1.Event {
+		return &corev1.Event{
+			ObjectMeta:     metav1.ObjectMeta{Name: "evt-" + pod, Namespace: namespace},
+			Type:           "Warning",
+			Reason:         "CrashLoopBackOff",
+			InvolvedObject: corev1.ObjectReference{Name: pod},
+			LastTimestamp:  metav1.NewTime(now.Add(-10 * time.Second)),
+		}
+	}
+	client := fake.NewSimpleClientset(event("a", "pod-a"), event("b", "pod-b"), event("c", "pod-c"))
+	provider := NewK8sProvider(client)
+
+	tests := []struct {
+		namespaces string
+		want       string
+	}{
+		{namespaces: "a", want: "1 events"},
+		{namespaces: "a, b", want: "2 events"},
+		{namespaces: " a ,,b,", want: "2 events"},
+		{namespaces: "", want: "3 events"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.namespaces, func(t *testing.T) {
+			result := NewMonitor("test", tt.namespaces, 10, 300, "", 0, provider).Check(t.Context())
+			assert.Equal(t, tt.want, result.Value)
+		})
+	}
+}

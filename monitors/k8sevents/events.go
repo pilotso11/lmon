@@ -26,6 +26,7 @@ import (
 	"context"
 	"fmt"
 
+	"lmon/common"
 	"lmon/config"
 	"lmon/monitors"
 )
@@ -96,14 +97,22 @@ func NewMonitor(name, namespaces string, threshold, window int, icon string, ale
 
 // Check performs the events check and returns the monitor result.
 func (m Monitor) Check(ctx context.Context) monitors.Result {
-	events, err := m.impl.GetFailureEvents(ctx, m.namespaces, m.window)
-	if err != nil {
-		return monitors.Result{
-			Status:      monitors.RAGError,
-			Value:       fmt.Sprintf("error: %v", err),
-			Group:       Group,
-			DisplayName: m.DisplayName(),
+	namespaces := common.SplitCSV(m.namespaces)
+	if len(namespaces) == 0 {
+		namespaces = []string{""} // all namespaces
+	}
+	var events []PodEvent
+	for _, ns := range namespaces {
+		nsEvents, err := m.impl.GetFailureEvents(ctx, ns, m.window)
+		if err != nil {
+			return monitors.Result{
+				Status:      monitors.RAGError,
+				Value:       fmt.Sprintf("error: %v", err),
+				Group:       Group,
+				DisplayName: m.DisplayName(),
+			}
 		}
+		events = append(events, nsEvents...)
 	}
 
 	// Deduplicate by namespace/pod+reason
