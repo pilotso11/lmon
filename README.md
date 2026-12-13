@@ -176,7 +176,7 @@ monitoring:
       health_path: /healthz
       port: 8080
       threshold: 80        # % healthy pods for Green status
-      timeout: 5
+      timeout: 5000  # milliseconds
       icon: globe
   k8scnpg:
     databases:

@@ -31,7 +31,7 @@ monitoring:
             port: 8080
             service: web-frontend
             threshold: 80
-            timeout: 5
+            timeout: 5000
     system:
         cpu:
             alertthreshold: 1

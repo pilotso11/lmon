@@ -448,7 +448,7 @@ func TestK8sConfigLoad(t *testing.T) {
 	assert.Equal(t, "/healthz", svc.HealthPath)
 	assert.Equal(t, 8080, svc.Port)
 	assert.Equal(t, 80, svc.Threshold)
-	assert.Equal(t, 5, svc.Timeout)
+	assert.Equal(t, 5000, svc.Timeout)
 	assert.Equal(t, "globe", svc.Icon)
 
 	// K8s CNPG
@@ -495,7 +495,7 @@ func TestK8sConfigSave(t *testing.T) {
 			HealthPath: "/healthz",
 			Port:       8080,
 			Threshold:  80,
-			Timeout:    5,
+			Timeout:    5000,
 			Icon:       "globe",
 		},
 	}

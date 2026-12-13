@@ -181,7 +181,7 @@ data:
           health_path: /healthz
           port: 8080
           threshold: 80
-          timeout: 5
+          timeout: 5000  # milliseconds
           icon: globe
         frontend:
           namespace: production
