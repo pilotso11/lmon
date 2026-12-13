@@ -3,6 +3,7 @@
 package k8s
 
 import (
+	"errors"
 	"fmt"
 
 	"k8s.io/client-go/dynamic"
@@ -10,6 +11,10 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
+
+// ErrNoClient is returned by k8s monitors that have no Kubernetes client,
+// for example when creating one failed at startup.
+var ErrNoClient = errors.New("kubernetes client unavailable")
 
 // Clients holds the typed clientset and the dynamic client, both built from one rest config.
 type Clients struct {

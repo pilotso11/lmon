@@ -28,6 +28,7 @@ import (
 
 	"lmon/common"
 	"lmon/config"
+	"lmon/k8s"
 	"lmon/monitors"
 )
 
@@ -48,12 +49,13 @@ type Provider interface {
 	GetFailureEvents(ctx context.Context, namespace string, windowSeconds int) ([]PodEvent, error)
 }
 
-// NoopProvider is a no-op provider when no real k8s client is available.
+// NoopProvider is used when no real k8s client is available. It reports an
+// error so the monitor does not show a misleading result.
 type NoopProvider struct{}
 
-// GetFailureEvents returns no events and no error.
+// GetFailureEvents reports that no Kubernetes client is available.
 func (n *NoopProvider) GetFailureEvents(_ context.Context, _ string, _ int) ([]PodEvent, error) {
-	return nil, nil
+	return nil, k8s.ErrNoClient
 }
 
 // Monitor represents a Kubernetes Events monitor.

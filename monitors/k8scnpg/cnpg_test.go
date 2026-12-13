@@ -276,7 +276,9 @@ func TestMonitorDefaultsAndAccessors(t *testing.T) {
 	assert.Equal(t, "K8s CNPG: cnpg", m.DisplayName())
 	assert.Equal(t, Group, m.Group())
 	assert.Equal(t, 1, m.AlertThreshold())
-	assert.Equal(t, monitors.RAGGreen, m.Check(t.Context()).Status, "noop provider reports no clusters")
+	result := m.Check(t.Context())
+	assert.Equal(t, monitors.RAGError, result.Status, "no Kubernetes client is an error, not a healthy cluster")
+	assert.Contains(t, result.Value, "kubernetes client unavailable")
 }
 
 func TestSave(t *testing.T) {

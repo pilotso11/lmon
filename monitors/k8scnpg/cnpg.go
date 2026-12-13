@@ -35,6 +35,7 @@ import (
 
 	"lmon/common"
 	"lmon/config"
+	"lmon/k8s"
 	"lmon/monitors"
 )
 
@@ -74,12 +75,13 @@ type Provider interface {
 	GetClusters(ctx context.Context, namespaces []string) ([]ClusterStatus, error)
 }
 
-// NoopProvider is a no-op provider when no real k8s client is available.
+// NoopProvider is used when no real k8s client is available. It reports an
+// error so the monitor does not show a misleading result.
 type NoopProvider struct{}
 
-// GetClusters returns no clusters and no error.
+// GetClusters reports that no Kubernetes client is available.
 func (n *NoopProvider) GetClusters(_ context.Context, _ []string) ([]ClusterStatus, error) {
-	return nil, nil
+	return nil, k8s.ErrNoClient
 }
 
 // restartWindow is how long a restart stays reported. A window, rather than

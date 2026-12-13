@@ -29,6 +29,7 @@ import (
 	"fmt"
 
 	"lmon/config"
+	"lmon/k8s"
 	"lmon/monitors"
 )
 
@@ -48,12 +49,13 @@ type Provider interface {
 	GetPodHealth(ctx context.Context, namespace, service string, port int, healthPath string, timeout int) ([]PodEndpoint, error)
 }
 
-// NoopProvider is a no-op provider when no real k8s client is available.
+// NoopProvider is used when no real k8s client is available. It reports an
+// error so the monitor does not show a misleading result.
 type NoopProvider struct{}
 
-// GetPodHealth returns no endpoints and no error.
+// GetPodHealth reports that no Kubernetes client is available.
 func (n *NoopProvider) GetPodHealth(_ context.Context, _, _ string, _ int, _ string, _ int) ([]PodEndpoint, error) {
-	return nil, nil
+	return nil, k8s.ErrNoClient
 }
 
 // Monitor represents a Kubernetes Service monitor.

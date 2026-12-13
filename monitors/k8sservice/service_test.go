@@ -179,11 +179,12 @@ func TestSaveWithExistingConfig(t *testing.T) {
 	assert.Equal(t, "new-svc", newCfg.Service)
 }
 
-func TestNoopProvider(t *testing.T) {
-	p := &NoopProvider{}
-	pods, err := p.GetPodHealth(t.Context(), "ns", "svc", 80, "/health", 5000)
-	assert.NoError(t, err)
-	assert.Nil(t, pods)
+// TestNoProviderReportsError verifies that without a Kubernetes client the monitor reports
+// an error, not a misleading Green or Red result.
+func TestNoProviderReportsError(t *testing.T) {
+	result := NewMonitor("test", "ns", "svc", 80, "/health", 80, 5000, "", 0, nil).Check(t.Context())
+	assert.Equal(t, monitors.RAGError, result.Status)
+	assert.Contains(t, result.Value, "kubernetes client unavailable")
 }
 
 func TestDisplayName(t *testing.T) {

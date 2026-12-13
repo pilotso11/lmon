@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"lmon/config"
+	"lmon/k8s"
 	"lmon/monitors"
 )
 
@@ -46,12 +47,13 @@ type Provider interface {
 	GetNodeStatuses(ctx context.Context) ([]NodeStatus, error)
 }
 
-// NoopProvider is a no-op provider when no real k8s client is available.
+// NoopProvider is used when no real k8s client is available. It reports an
+// error so the monitor does not show a misleading result.
 type NoopProvider struct{}
 
-// GetNodeStatuses returns no statuses and no error.
+// GetNodeStatuses reports that no Kubernetes client is available.
 func (n *NoopProvider) GetNodeStatuses(_ context.Context) ([]NodeStatus, error) {
-	return nil, nil
+	return nil, k8s.ErrNoClient
 }
 
 // Monitor represents a Kubernetes Nodes monitor.
