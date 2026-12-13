@@ -603,7 +603,7 @@ func (s *Server) handleTemplate() func(w http.ResponseWriter, r *http.Request) {
 			"MobileItems":         mobileItems,
 			"ActivePage":          activeTemplate,
 			"UpdateAt":            time.Now().Format("2006-01-02 15:04:05Z"),
-			"Config":              s.config,
+			"Config":              redactedConfig(s.config),
 			"IconChoices":         defaultIconList(), // health
 		}
 
@@ -683,19 +683,30 @@ func (s *Server) handleGetItem(w http.ResponseWriter, r *http.Request) {
 	s.writeJson(w, newUIResult(name, item, s.config, failureCount))
 }
 
+// redactedValue replaces secrets in config sent to clients.
+const redactedValue = "***"
+
+// redactedConfig returns a copy of cfg with secrets replaced. The database URL
+// can hold a password and a Slack webhook URL is itself a credential.
+func redactedConfig(cfg *config.Config) *config.Config {
+	redacted := *cfg
+	if redacted.Database.URL != "" {
+		redacted.Database.URL = redactedValue
+	}
+	if redacted.Webhook.URL != "" {
+		redacted.Webhook.URL = redactedValue
+	}
+	return &redacted
+}
+
 // handleGetConfig responds with the current server configuration as JSON.
-// Sensitive fields (database URL) are redacted in the response.
+// Sensitive fields (database and webhook URLs) are redacted in the response.
 // Route: GET /api/config
 func (s *Server) handleGetConfig(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// Copy config and redact sensitive fields
-	redacted := *s.config
-	if redacted.Database.URL != "" {
-		redacted.Database.URL = "***"
-	}
-	s.writeJson(w, redacted)
+	s.writeJson(w, redactedConfig(s.config))
 }
 
 // unmarshallBody reads and unmarshals the JSON request body into the provided data structure.
@@ -876,7 +887,11 @@ func (s *Server) handleUpdateWebhook(_ context.Context) http.HandlerFunc {
 			return
 		}
 
-		// Save webhook config
+		// The config page shows the redacted URL and posts it back when only
+		// enabling or disabling, so keep the stored URL in that case.
+		if cfg.URL == redactedValue {
+			cfg.URL = s.config.Webhook.URL
+		}
 		s.config.Webhook = cfg
 
 		s.saveConfig(w)

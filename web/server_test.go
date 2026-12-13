@@ -571,6 +571,53 @@ func TestHandleGetConfigRedactsDatabaseURL(t *testing.T) {
 	assert.Contains(t, body, "***")
 }
 
+// TestWebhookURLRedacted verifies the webhook URL, a secret for Slack, is not returned by the API or the config page.
+func TestWebhookURLRedacted(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.config.Webhook = config.WebhookConfig{Enabled: true, URL: "https://hooks.slack.com/services/T000/B000/secret"}
+	s.Start(ctx)
+	defer s.Stop()
+
+	for _, path := range []string{"/api/config", "/config"} {
+		r, body := GetTestRequest(ctx, t, s, path)
+		assert.Equal(t, http.StatusOK, r.StatusCode, path)
+		assert.NotContains(t, body, "hooks.slack.com", "%s must not expose the webhook URL", path)
+	}
+
+	var cfg config.Config
+	_, body := GetTestRequest(ctx, t, s, "/api/config")
+	require.NoError(t, json.Unmarshal([]byte(body), &cfg))
+	assert.Equal(t, redactedValue, cfg.Webhook.URL)
+}
+
+// TestWebhookUpdateKeepsURLWhenRedacted verifies that posting the placeholder back, as the
+// config page does when only enabling or disabling, keeps the stored URL.
+func TestWebhookUpdateKeepsURLWhenRedacted(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.Start(ctx)
+	defer s.Stop()
+
+	real := "https://hooks.slack.com/services/T000/B000/secret"
+	resp, _ := PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: true, URL: real})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	resp, _ = PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: false, URL: redactedValue})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, config.WebhookConfig{Enabled: false, URL: real}, s.config.Webhook)
+	reloaded, err := s.loader.Load()
+	require.NoError(t, err)
+	assert.Equal(t, real, reloaded.Webhook.URL, "saved file keeps the real URL")
+
+	// A new URL still replaces the stored one.
+	resp, _ = PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: true, URL: "https://example.com/new"})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "https://example.com/new", s.config.Webhook.URL)
+}
+
 // TestWriteJson tests the writeJson function with various data types and error conditions
 func TestWriteJson(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
