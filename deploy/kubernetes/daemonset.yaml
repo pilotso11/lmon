@@ -24,6 +24,11 @@ spec:
           env:
             - name: LMON_MODE
               value: "node"
+            # Names snapshots by node instead of by pod, so history survives rollouts.
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
             - name: LMON_CONFIG_FILE
               value: /etc/lmon/config.yaml
           ports:

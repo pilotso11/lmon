@@ -33,14 +33,24 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 
 	metrics := buildMetrics(s.monitor.Results())
 
-	hostname, _ := os.Hostname()
 	payload := MetricsPayload{
-		Node:      hostname,
+		Node:      nodeName(),
 		Timestamp: time.Now().UTC(),
 		Monitors:  metrics,
 	}
 
 	s.writeJson(w, payload)
+}
+
+// nodeName identifies this lmon instance in /metrics and database snapshots.
+// In Kubernetes the hostname is the pod name, which changes on every rollout,
+// so NODE_NAME (set from spec.nodeName) is preferred when present.
+func nodeName() string {
+	if name := os.Getenv("NODE_NAME"); name != "" {
+		return name
+	}
+	hostname, _ := os.Hostname()
+	return hostname
 }
 
 // buildMetrics converts monitor results to metrics sorted by ID for deterministic output.

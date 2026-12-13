@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"testing"
 	"time"
 
@@ -181,4 +182,28 @@ func TestBuildMetricsDisplayName(t *testing.T) {
 	})
 	assert.Len(t, metrics, 1)
 	assert.Equal(t, "Disk: data (/mnt/data)", metrics[0].DisplayName)
+}
+
+// TestNodeName verifies NODE_NAME, set from spec.nodeName in Kubernetes, wins over the pod hostname.
+func TestNodeName(t *testing.T) {
+	t.Setenv("NODE_NAME", "ubuntu-4gb-nbg1-2")
+	assert.Equal(t, "ubuntu-4gb-nbg1-2", nodeName())
+
+	t.Setenv("NODE_NAME", "")
+	hostname, _ := os.Hostname()
+	assert.Equal(t, hostname, nodeName())
+}
+
+// TestMetricsUsesNodeName verifies /metrics reports NODE_NAME as the node.
+func TestMetricsUsesNodeName(t *testing.T) {
+	t.Setenv("NODE_NAME", "node-from-env")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.Start(ctx)
+
+	_, body := GetTestRequest(ctx, t, s, "/metrics")
+	var payload MetricsPayload
+	assert.NoError(t, json.Unmarshal([]byte(body), &payload))
+	assert.Equal(t, "node-from-env", payload.Node)
 }

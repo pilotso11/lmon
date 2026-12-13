@@ -14,7 +14,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -257,7 +256,7 @@ func (s *Server) startSnapshotWriter(ctx context.Context) {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		hostname, _ := os.Hostname()
+		node := nodeName()
 		ticker := time.NewTicker(time.Duration(interval) * time.Second)
 		defer ticker.Stop()
 		for {
@@ -266,7 +265,7 @@ func (s *Server) startSnapshotWriter(ctx context.Context) {
 				return
 			case <-ticker.C:
 				results := s.monitor.Results()
-				writer.Write(resultsToSnapshots(hostname, results))
+				writer.Write(resultsToSnapshots(node, results))
 			}
 		}
 	}()
