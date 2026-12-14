@@ -560,3 +560,66 @@ func TestService_AddWithMaintenance_NilRemovesPrevious(t *testing.T) {
 	svc.AddWithMaintenance(ctx, mon, nil)
 	assert.False(t, svc.isInMaintenance("test"), "maintenance should be removed")
 }
+
+// blockingMonitor's Check waits until its context ends and reports the reason
+// as an Error, like a Kubernetes List call stuck in client-go's rate limiter.
+type blockingMonitor struct {
+	started  atomic.Int32
+	returned atomic.Int32
+}
+
+func (b *blockingMonitor) Check(ctx context.Context) Result {
+	b.started.Inc()
+	<-ctx.Done()
+	b.returned.Inc()
+	return Result{Status: RAGError, Value: "error: " + ctx.Err().Error()}
+}
+func (b *blockingMonitor) DisplayName() string { return "blocking" }
+func (b *blockingMonitor) Group() string       { return "blocking" }
+func (b *blockingMonitor) Name() string        { return "blocking" }
+func (b *blockingMonitor) Save(*config.Config) {}
+func (b *blockingMonitor) AlertThreshold() int { return 1 }
+
+// TestService_CancelledCheckIsNotAResult restarts the check loop (as SetPeriod
+// does on a config change) while a check is in flight. The cancelled check must
+// not be stored or alerted as an Error.
+func TestService_CancelledCheckIsNotAResult(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	push := NewMockPush()
+	svc := NewService(ctx, time.Hour, 0, push.Push)
+	// Register the monitor without Add, so the only check in flight is the loop's.
+	svc.stopMonitors()
+	mon := &blockingMonitor{}
+	svc.monitors.Store(mon.Name(), mon)
+	svc.startMonitors(ctx)
+	require.Eventually(t, func() bool { return mon.started.Load() == 1 }, time.Second, time.Millisecond)
+
+	svc.SetPeriod(ctx, time.Hour, 0) // cancels that check and starts another
+	require.Eventually(t, func() bool { return mon.returned.Load() == 1 }, time.Second, time.Millisecond)
+
+	assert.Never(t, func() bool {
+		_, stored := svc.Results()["blocking"]
+		return stored || push.Calls.Size() > 0 || svc.GetFailureCount("blocking") > 0
+	}, 100*time.Millisecond, time.Millisecond, "a cancelled check is not a result and is not alerted")
+}
+
+// TestService_TimedOutCheckIsAnError makes sure the cancellation filter does not
+// swallow real timeouts.
+func TestService_TimedOutCheckIsAnError(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	push := NewMockPush()
+	svc := NewService(ctx, time.Hour, 0, push.Push)
+	mon := &blockingMonitor{}
+	svc.Add(ctx, mon)
+	svc.SetPeriod(ctx, time.Hour, 20*time.Millisecond)
+
+	require.Eventually(t, func() bool { return push.Calls.Size() == 1 }, time.Second, time.Millisecond)
+	assert.Equal(t, RAGError, svc.Results()["blocking"].Status)
+	assert.Equal(t, 1, svc.GetFailureCount("blocking"))
+}

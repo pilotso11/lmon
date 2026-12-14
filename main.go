@@ -108,12 +108,6 @@ func startNode(ctx context.Context, cfg *config.Config, l *config.Loader) {
 		server.SetWriter(writer)
 	}
 
-	// apply config
-	err = server.SetConfig(ctx, cfg.Monitoring)
-	if err != nil {
-		log.Fatalf("Failed to set initial config: %v", err)
-	}
-
 	server.Start(ctx)
 
 	// wait for interrupt
@@ -200,12 +194,6 @@ func startAggregator(ctx context.Context, cfg *config.Config, l *config.Loader) 
 	}
 	if writer != nil {
 		server.SetWriter(writer)
-	}
-
-	// apply config (will include k8s monitors if kubernetes.enabled)
-	err = server.SetConfig(ctx, cfg.Monitoring)
-	if err != nil {
-		log.Fatalf("Failed to set initial config: %v", err)
 	}
 
 	// Create aggregator provider.
