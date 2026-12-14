@@ -4,6 +4,7 @@ package monitors
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -243,12 +244,8 @@ func (s *Service) checkMonitors(ctx context.Context) {
 			return true // skip this monitor — in maintenance window
 		}
 		go func(ctx context.Context, m Monitor) {
-			result := m.Check(ctx)
-			result.DisplayName = m.DisplayName()
-			result.Group = m.Group()
-
 			// Store and push result if changed or first non-green
-			s.checkStoreAndPush(ctx, m, result)
+			s.checkStoreAndPush(ctx, m, m.Check(ctx))
 		}(ctx, m)
 		return true
 	})
@@ -257,6 +254,13 @@ func (s *Service) checkMonitors(ctx context.Context) {
 // checkStoreAndPush updates the result map and triggers the push callback if needed.
 // It tracks consecutive failures and only triggers alerts when the alertThreshold is reached.
 func (s *Service) checkStoreAndPush(ctx context.Context, m Monitor, result Result) {
+	// lmon cancelled the check itself (loop restart on SetConfig/SetPeriod, or
+	// shutdown), so the result says nothing about the monitored thing. A real
+	// timeout ends with DeadlineExceeded and is still counted.
+	if errors.Is(ctx.Err(), context.Canceled) {
+		log.Printf("%s: check cancelled, result dropped: %s", m.Name(), result.Value)
+		return
+	}
 	result.DisplayName = m.DisplayName()
 	result.Group = m.Group()
 	prev, ok := s.result.Load(m.Name()) // get previous result
