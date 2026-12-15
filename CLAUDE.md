@@ -118,7 +118,9 @@ This repository supports MCP (Model Context Protocol) integrations for enhanced 
    - **sign.go** - AWS Signature Version 4, tested against the AWS documentation example
    - `Backend` interface (Load/Save with an ETag version): `auth.Store` and `config.Loader` write through it; the file backend is used when no store is set
    - **objstoretest/** - fake S3 server (`httptest`) with ETags, conditional PUTs, `Fail` and `ConflictNext`; use it in tests of every package
-   - `web.Server.StartStateRefresh` reloads users and applies a changed config; UI config changes go through `Server.change`, which retries once after `ErrConflict`
+   - `web.Server.StartStateRefresh` reloads users and applies a changed config; UI config changes go through `Server.change`, which retries once after `ErrConflict` and undoes a change it could not save
+   - Never call the store while holding `Server.mu`: changes and refreshes serialise on `Server.changeMu`, apply in memory under `mu`, and save or reload without it
+   - A config is applied all at once (`setConfigLocked` builds every monitor before adding any); `monitors.Service.Add` closes the monitor it replaces
 
 ### Key Design Patterns
 

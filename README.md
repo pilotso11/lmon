@@ -302,14 +302,16 @@ config and the users in an S3-compatible store (for example Cloudflare R2), set:
 | `LMON_STATE_REFRESH` | How often to check for changes made by other instances, as a Go duration. Default `30s`. |
 
 - At the first start the config object does not exist. lmon creates it from
-  the local config file (or an empty config) and creates an empty users list.
-  Later starts ignore the local config file.
+  the local config file and creates an empty users list. An instance without
+  a local config file runs on defaults and does not create the object; its
+  first saved change does. Later starts ignore the local config file.
 - Several instances can share one prefix. Each one applies the other's changes
   within `LMON_STATE_REFRESH`. Monitors removed from the config are removed.
-  A changed web host or port needs a restart.
+  Changed web, Kubernetes, aggregator or database settings need a restart;
+  lmon logs when it sees one.
 - Writes are conditional on the object's ETag. If another instance saved
   first, lmon reloads, applies the change again and saves once more. If that
-  also fails, the API returns 409.
+  also fails, the API returns 409. A change that can't be saved is undone.
 - If the store can't be read at start, lmon runs on the local config file and
   only `LMON_ADMIN_EMAIL` can sign in. Changes return 503 until a refresh
   reads the store.
