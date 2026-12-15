@@ -665,3 +665,42 @@ func TestDeleteBuildsNoMonitor(t *testing.T) {
 	assert.Equal(t, http.StatusOK, res.StatusCode, body)
 	assert.Nil(t, s.monitor.Get("docker_app"))
 }
+
+// Viper lowercases map keys, so the stored config has "data" for a monitor
+// the UI added as "Data". The running monitor keeps its name until restart.
+func TestRefreshMatchesMixedCaseIDs(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+	s.Start(ctx)
+	res, body := PostTestRequest(ctx, t, s, "/api/config/disk/Data", config.DiskConfig{Path: "/data", Threshold: 70})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	stored, _ := fake.Object("config.yaml")
+	require.Contains(t, string(stored), "data:", "test setup: key stored lowercase")
+
+	var buf common.AtomicWriter
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(prev)
+
+	otherInstanceFrom(t, fake, s, func(c *config.Config) { c.Monitoring.System.Title = "t" })
+	s.refreshState(ctx)
+	assert.NotContains(t, buf.String(), "Added ")
+	assert.NotContains(t, buf.String(), "Removed ")
+	assert.NotNil(t, s.monitor.Get("disk_Data"))
+	assert.Nil(t, s.monitor.Get("disk_data"))
+
+	otherInstanceFrom(t, fake, s, func(c *config.Config) {
+		for k, d := range c.Monitoring.Disk {
+			if strings.EqualFold(k, "data") {
+				d.Threshold = 60
+				c.Monitoring.Disk[k] = d
+			}
+		}
+	})
+	s.refreshState(ctx)
+	assert.Contains(t, buf.String(), "Added disk_Data", "rebuilt under the running name")
+	assert.NotContains(t, buf.String(), "Removed ")
+	assert.Nil(t, s.monitor.Get("disk_data"))
+}

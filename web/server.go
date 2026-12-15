@@ -1336,10 +1336,24 @@ func monitorName(group, key string) string {
 // buildChanged calls build for each entry of next whose config differs from
 // running (or for all of them when force is set). Entries it skips keep
 // their running monitor; their names go into keep.
+//
+// Viper lowercases map keys, so a monitor added in the UI as "Data" is
+// stored as "data". Entries match running monitors ignoring case and keep
+// the running name, which becomes lowercase at the next restart, as it does
+// with a config file.
 func buildChanged[T any](s *Server, group string, next, running map[string]T, force bool, keep map[string]bool, build func(key string, c T) error) error {
+	byLower := make(map[string]string, len(running))
+	for key := range running {
+		byLower[strings.ToLower(key)] = key
+	}
 	for key, c := range next {
-		name := monitorName(group, key)
 		sanitised, _ := config.SanitiseName(key)
+		if _, exact := running[sanitised]; !exact {
+			if runningKey, ok := byLower[strings.ToLower(sanitised)]; ok {
+				key, sanitised = runningKey, runningKey
+			}
+		}
+		name := monitorName(group, key)
 		if old, ok := running[sanitised]; ok && !force && reflect.DeepEqual(old, c) && s.monitor.Get(name) != nil {
 			keep[name] = true
 			continue
