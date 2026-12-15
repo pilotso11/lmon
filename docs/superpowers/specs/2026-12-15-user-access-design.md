@@ -13,7 +13,7 @@ restart containers.
 
 - `LMON_ADMIN_EMAIL` set: logins are enforced. Unset: lmon behaves as it does
   today. The NAS and the node agents do not set it.
-- `LMON_USERS_FILE`: path of the users file. Default `/var/lib/lmon/users.yaml`.
+- `LMON_USERS_FILE`: path of the users file. Default `/var/lib/lmon/users.json`.
 - The `LMON_ADMIN_EMAIL` user is always an admin. It is not stored in the users
   file, and the UI and API cannot edit or delete it, so the admin cannot be
   locked out.
@@ -53,10 +53,10 @@ another subdomain could make changes with an admin's session.
 
 ## Users file
 
-```yaml
-users:
-  - email: someone@example.com
-    role: view
+JSON, so it needs only the standard library:
+
+```json
+{"users": [{"email": "someone@example.com", "role": "view"}]}
 ```
 
 - Loaded at startup. A missing file means no users. A file that cannot be
@@ -91,8 +91,9 @@ users:
   - `POST /api/users/{email}` with `{"role":"view"}`: create.
   - `PUT /api/users/{email}` with `{"role":"admin"}`: change the role.
   - `DELETE /api/users/{email}`: delete.
-  - Errors map to 400 (invalid input), 403 (protected), 404 (not found) and
-    409 (exists).
+  - Errors map to 400 (invalid input), 403 (protected), 410 (not found) and
+    409 (exists). Not 404, because `LoggingHandler` turns every 404 into a
+    redirect to the HTML 404 page.
 - Settings page: a new Users card (`config-users.html`) in the existing
   Bootstrap card style. It shows a table of email and role, the env-var admin
   as a locked row, a role dropdown and Delete button for each user, and an add
