@@ -1,0 +1,233 @@
+package web
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"lmon/auth"
+	"lmon/config"
+	"lmon/monitors"
+	"lmon/monitors/mapper"
+	"lmon/objstore/objstoretest"
+)
+
+const stateSeed = `monitoring:
+  interval: 60
+  disk:
+    root:
+      path: /
+      threshold: 80
+`
+
+// startStateServer starts a server whose config lives in fake.
+func startStateServer(ctx context.Context, t *testing.T, fake *objstoretest.Server) *Server {
+	t.Helper()
+	t.Setenv("LMON_WEB_PORT", "0")
+	t.Setenv("LMON_WEB_HOST", "127.0.0.1")
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(stateSeed), 0o600))
+	l := config.NewLoader("config.yaml", []string{dir})
+	l.SetStore(fake.Client().Object("config.yaml"))
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	mon := monitors.NewService(ctx, 10*time.Millisecond, 10*time.Millisecond, monitors.NewMockPush().Push)
+	s, err := NewServerWithContext(ctx, cfg, l, mon, mapper.NewMapper(NewMockImplementations(&MockWebhookHandler{})))
+	require.NoError(t, err)
+	return s
+}
+
+// otherInstance loads the shared config, changes it and saves it, as a second lmon would.
+func otherInstance(t *testing.T, fake *objstoretest.Server, change func(*config.Config)) {
+	t.Helper()
+	l := config.NewLoader("config.yaml", []string{t.TempDir()})
+	l.SetStore(fake.Client().Object("config.yaml"))
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	change(cfg)
+	require.NoError(t, l.Save(cfg))
+}
+
+func TestRefreshAppliesOtherInstanceChange(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+	require.NotNil(t, s.monitor.Get("disk_root"))
+
+	otherInstance(t, fake, func(c *config.Config) {
+		delete(c.Monitoring.Disk, "root")
+		c.Monitoring.Disk["data"] = config.DiskConfig{Path: "/data", Threshold: 70}
+	})
+
+	s.refreshState(ctx)
+	assert.Nil(t, s.monitor.Get("disk_root"), "removed monitor is removed")
+	assert.NotNil(t, s.monitor.Get("disk_data"))
+	s.mu.Lock()
+	assert.Contains(t, s.config.Monitoring.Disk, "data")
+	s.mu.Unlock()
+}
+
+func TestStateRefreshLoop(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+	s.StartStateRefresh(ctx, 10*time.Millisecond)
+
+	otherInstance(t, fake, func(c *config.Config) {
+		c.Monitoring.Disk["data"] = config.DiskConfig{Path: "/data", Threshold: 70}
+	})
+	assert.Eventually(t, func() bool { return s.monitor.Get("disk_data") != nil }, 2*time.Second, 10*time.Millisecond)
+}
+
+func TestUIChangeRetriedAfterConflict(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+	s.Start(ctx)
+
+	otherInstance(t, fake, func(c *config.Config) {
+		c.Monitoring.Disk["other"] = config.DiskConfig{Path: "/other", Threshold: 70}
+	})
+
+	res, body := PostTestRequest(ctx, t, s, "/api/config/disk/mine", config.DiskConfig{Path: "/mine", Threshold: 75})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+
+	assert.NotNil(t, s.monitor.Get("disk_other"), "the other instance's change was applied")
+	assert.NotNil(t, s.monitor.Get("disk_mine"))
+	stored, _ := fake.Object("config.yaml")
+	assert.Contains(t, string(stored), "/other")
+	assert.Contains(t, string(stored), "/mine")
+}
+
+func TestUIChangeSecondConflictIs409(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+	s.Start(ctx)
+
+	fake.ConflictNext(2)
+	res, _ := PostTestRequest(ctx, t, s, "/api/config/interval", map[string]int{"Interval": 30})
+	assert.Equal(t, http.StatusConflict, res.StatusCode)
+}
+
+func TestUIChangeRefusedWhenStoreNotLoaded(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	fake.Fail(http.StatusServiceUnavailable)
+	s := startStateServer(ctx, t, fake)
+	s.Start(ctx)
+
+	res, body := PostTestRequest(ctx, t, s, "/api/config/disk/mine", config.DiskConfig{Path: "/mine", Threshold: 75})
+	assert.Equal(t, http.StatusServiceUnavailable, res.StatusCode)
+	assert.Contains(t, body, "state store is unavailable")
+	assert.Nil(t, s.monitor.Get("disk_mine"), "refused before it was applied")
+
+	fake.Fail(0)
+	s.refreshState(ctx)
+	res, _ = PostTestRequest(ctx, t, s, "/api/config/disk/mine", config.DiskConfig{Path: "/mine", Threshold: 75})
+	assert.Equal(t, http.StatusOK, res.StatusCode)
+}
+
+func TestUIDeleteRetriedAfterConflict(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+	s.Start(ctx)
+
+	otherInstance(t, fake, func(c *config.Config) { c.Monitoring.Interval = 15 })
+	res, body := DeleteTestRequest(ctx, t, s, "/api/config/disk/root")
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	stored, _ := fake.Object("config.yaml")
+	assert.NotContains(t, string(stored), "root")
+	assert.Contains(t, string(stored), "interval: 15")
+}
+
+func TestUIWebhookRetriedAfterConflict(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+	s.Start(ctx)
+
+	otherInstance(t, fake, func(c *config.Config) { c.Webhook.URL = "https://hooks.example/new" })
+	res, body := PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: false})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	stored, _ := fake.Object("config.yaml")
+	assert.Contains(t, string(stored), "https://hooks.example/new", "kept the other instance's URL")
+}
+
+func TestRefreshReloadsUsers(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+	a, err := auth.NewObjectStore(ctx, fake.Client().Object("users.json"), "users.json", testAdmin)
+	require.NoError(t, err)
+	b, err := auth.NewObjectStore(ctx, fake.Client().Object("users.json"), "users.json", testAdmin)
+	require.NoError(t, err)
+	s.SetAuth(b)
+
+	require.NoError(t, a.Create("new@example.com", auth.RoleView))
+	s.refreshState(ctx)
+	_, ok := b.Lookup("new@example.com")
+	assert.True(t, ok)
+}
+
+func TestRefreshErrorsKeepRunningConfig(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+
+	s.refreshState(ctx) // unchanged: nothing to do
+	require.NotNil(t, s.monitor.Get("disk_root"))
+
+	fake.Fail(http.StatusServiceUnavailable)
+	s.refreshState(ctx)
+	assert.NotNil(t, s.monitor.Get("disk_root"))
+
+	// A stored config the server can't apply is logged and not used.
+	fake.Fail(0)
+	fake.SetObject("config.yaml", []byte("monitoring: [\n"))
+	s.refreshState(ctx)
+	assert.NotNil(t, s.monitor.Get("disk_root"))
+}
+
+func TestRefreshWebAddressChangeNeedsRestart(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+	t.Setenv("LMON_WEB_PORT", "")
+	t.Setenv("LMON_WEB_HOST", "")
+	otherInstance(t, fake, func(c *config.Config) { c.Web.Port = 9999 })
+	s.refreshState(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	assert.Equal(t, 9999, s.config.Web.Port, "the config is taken; the listener stays until a restart")
+}
+
+func TestUIChangeReloadFailsAfterConflict(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+	s.Start(ctx)
+
+	fake.ConflictNext(1)
+	fake.SetObject("config.yaml", []byte("monitoring: [\n"))
+	res, _ := PostTestRequest(ctx, t, s, "/api/config/interval", map[string]int{"Interval": 30})
+	assert.Equal(t, http.StatusInternalServerError, res.StatusCode)
+}

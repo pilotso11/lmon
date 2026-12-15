@@ -774,55 +774,75 @@ func (s *Server) handleUpdateSystemConfig(ctx context.Context) http.HandlerFunc 
 			return
 		}
 
-		// Set title
-		s.config.Monitoring.System.Title = cfg.Title
-
-		// Apply cpu config
-		cpu, err := s.mapper.NewCpu(ctx, cfg.CPU)
-		if err != nil {
-			log.Printf("handleUpdateSystemConfig (cpu): %v", err)
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-
-		// Preserve existing maintenance windows — the system form doesn't include maintenance fields
-		s.monitor.Add(ctx, cpu)
-
-		// Apply mem config
-		mem, err := s.mapper.NewMem(ctx, cfg.Memory)
-		if err != nil {
-			log.Printf("handleUpdateSystemConfig (mem): %v", err)
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-
-		// Preserve existing maintenance windows — the system form doesn't include maintenance fields
-		s.monitor.Add(ctx, mem)
-
-		s.saveConfig(w)
+		s.change(ctx, w, http.StatusBadRequest, func() error {
+			s.config.Monitoring.System.Title = cfg.Title
+			cpu, err := s.mapper.NewCpu(ctx, cfg.CPU)
+			if err != nil {
+				return err
+			}
+			// Preserve existing maintenance windows — the system form doesn't include maintenance fields
+			s.monitor.Add(ctx, cpu)
+			mem, err := s.mapper.NewMem(ctx, cfg.Memory)
+			if err != nil {
+				return err
+			}
+			s.monitor.Add(ctx, mem)
+			return nil
+		})
 	}
 }
 
-// saveConfig persists the current configuration to disk and responds with HTTP 200 OK on success.
-// If saving fails, responds with HTTP 500.
-func (s *Server) saveConfig(w http.ResponseWriter) {
-	// Save config
-	err := s.monitor.Save(s.config)
-	if err != nil {
-		log.Printf("saveConfig (monitor.Save): %v", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+// change applies a UI change to the running config and saves it. If another
+// instance saved first, it reloads the stored config, applies the change once
+// more and saves again. failCode is the status for an error from apply. The
+// caller holds s.mu.
+func (s *Server) change(ctx context.Context, w http.ResponseWriter, failCode int, apply func() error) {
+	if err := s.loader.Ready(); err != nil {
+		writeSaveError(w, err)
 		return
 	}
-
-	err = s.loader.Save(s.config)
-	if err != nil {
-		log.Printf("saveConfig (loader.Save): %v", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	if err := apply(); err != nil {
+		log.Printf("change: %v", err)
+		http.Error(w, err.Error(), failCode)
 		return
 	}
-
-	// done
+	err := s.persist()
+	if errors.Is(err, config.ErrConflict) {
+		log.Printf("change: the stored config changed; reloading and applying the change again")
+		if err = s.reloadConfigLocked(ctx); err == nil {
+			if err = apply(); err != nil {
+				log.Printf("change: %v", err)
+				http.Error(w, err.Error(), failCode)
+				return
+			}
+			err = s.persist()
+		}
+	}
+	if err != nil {
+		log.Printf("saveConfig: %v", err)
+		writeSaveError(w, err)
+		return
+	}
 	http.Error(w, http.StatusText(http.StatusOK), http.StatusOK)
+}
+
+// persist copies the running monitors into the config and saves it.
+func (s *Server) persist() error {
+	if err := s.monitor.Save(s.config); err != nil {
+		return err
+	}
+	return s.loader.Save(s.config)
+}
+
+func writeSaveError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, config.ErrNotLoaded):
+		http.Error(w, "the state store is unavailable; try again later", http.StatusServiceUnavailable)
+	case errors.Is(err, config.ErrConflict):
+		http.Error(w, "the config was changed by another lmon instance; reload and try again", http.StatusConflict)
+	default:
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	}
 }
 
 // handleIntervalUpdate processes an HTTP request to update the monitoring interval configuration dynamically.
@@ -840,8 +860,10 @@ func (s *Server) handleIntervalUpdate(ctx context.Context) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		s.monitor.SetPeriod(ctx, time.Duration(cfg.Interval)*time.Second, 0)
-		s.saveConfig(w)
+		s.change(ctx, w, http.StatusInternalServerError, func() error {
+			s.monitor.SetPeriod(ctx, time.Duration(cfg.Interval)*time.Second, 0)
+			return nil
+		})
 	}
 }
 
@@ -860,16 +882,14 @@ func (s *Server) handleAddDiskMonitor(ctx context.Context) http.HandlerFunc {
 			return
 		}
 
-		d, err := s.mapper.NewDisk(ctx, id, cfg)
-		if err != nil {
-			log.Printf("handleAddDiskMonitor %s: %v", r.URL.String(), err)
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		s.monitor.AddWithMaintenance(ctx, d, config.MaintenancePtr(cfg.Maintenance))
-
-		s.saveConfig(w)
+		s.change(ctx, w, http.StatusInternalServerError, func() error {
+			d, err := s.mapper.NewDisk(ctx, id, cfg)
+			if err != nil {
+				return err
+			}
+			s.monitor.AddWithMaintenance(ctx, d, config.MaintenancePtr(cfg.Maintenance))
+			return nil
+		})
 	}
 }
 
@@ -888,23 +908,21 @@ func (s *Server) handleAddHealthCheck(ctx context.Context) http.HandlerFunc {
 			return
 		}
 
-		d, err := s.mapper.NewHealthcheck(ctx, id, cfg)
-		if err != nil {
-			log.Printf("handleAddHealthCheck %s: %v", r.URL.String(), err)
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		s.monitor.AddWithMaintenance(ctx, d, config.MaintenancePtr(cfg.Maintenance))
-
-		s.saveConfig(w)
+		s.change(ctx, w, http.StatusInternalServerError, func() error {
+			d, err := s.mapper.NewHealthcheck(ctx, id, cfg)
+			if err != nil {
+				return err
+			}
+			s.monitor.AddWithMaintenance(ctx, d, config.MaintenancePtr(cfg.Maintenance))
+			return nil
+		})
 	}
 }
 
 // handleUpdateWebhook processes a request to update the webhook configuration.
 // Expects a JSON body with the new webhook settings.
 // Route: POST /api/config/webhook
-func (s *Server) handleUpdateWebhook(_ context.Context) http.HandlerFunc {
+func (s *Server) handleUpdateWebhook(ctx context.Context) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -918,16 +936,21 @@ func (s *Server) handleUpdateWebhook(_ context.Context) http.HandlerFunc {
 		// The config page never shows the stored URL and posts an empty field
 		// when only enabling or disabling. API clients may echo the redacted
 		// value. Both mean "keep the stored URL".
-		if cfg.URL == "" || cfg.URL == redactedValue {
-			cfg.URL = s.config.Webhook.URL
-		} else if cfg.URL != s.config.Webhook.URL && os.Getenv("LMON_WEBHOOK_URL") != "" {
+		keepURL := cfg.URL == "" || cfg.URL == redactedValue
+		if !keepURL && cfg.URL != s.config.Webhook.URL && os.Getenv("LMON_WEBHOOK_URL") != "" {
 			// Save never writes an env-supplied URL, so the change would be lost on restart.
 			http.Error(w, "webhook URL is set by LMON_WEBHOOK_URL", http.StatusConflict)
 			return
 		}
-		s.config.Webhook = cfg
-
-		s.saveConfig(w)
+		s.change(ctx, w, http.StatusInternalServerError, func() error {
+			wh := cfg
+			if keepURL {
+				// Read at apply time: after a reload the stored URL may be new.
+				wh.URL = s.config.Webhook.URL
+			}
+			s.config.Webhook = wh
+			return nil
+		})
 	}
 
 }
@@ -966,28 +989,19 @@ func (s *Server) handleDeleteMonitor(ctx context.Context) http.HandlerFunc {
 			http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 			return
 		}
-		// Close the monitor to release any resources (e.g., Docker client connections)
-		if actualMonitor := s.monitor.Get(m.Name()); actualMonitor != nil {
-			if closer, ok := actualMonitor.(io.Closer); ok {
-				if err := closer.Close(); err != nil {
-					log.Printf("Error closing monitor %s: %v", m.Name(), err)
-				}
-			}
-		}
-
-		err := s.monitor.Remove(m)
-		if err != nil {
-			log.Printf("handleDeleteMonitor %s: %v", r.URL.String(), err)
-			if errors.As(err, &monitors.ErrNotFound{}) {
-				http.Error(w, http.StatusText(http.StatusNotFound), http.StatusBadRequest)
-				return
-			}
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+		if s.monitor.Get(m.Name()) == nil {
+			log.Printf("handleDeleteMonitor %s: %v", r.URL.String(), monitors.ErrNotFound{Name: m.Name()})
+			http.Error(w, http.StatusText(http.StatusNotFound), http.StatusBadRequest)
 			return
 		}
-
-		// Ensure config is updated after ping monitor deletion
-		s.saveConfig(w)
+		s.change(ctx, w, http.StatusInternalServerError, func() error {
+			s.closeMonitor(m.Name())
+			// After a reload another instance may have deleted it already.
+			if err := s.monitor.Remove(m); err != nil && !errors.As(err, &monitors.ErrNotFound{}) {
+				return err
+			}
+			return nil
+		})
 	}
 }
 
@@ -1006,16 +1020,14 @@ func (s *Server) handleAddPingMonitor(ctx context.Context) http.HandlerFunc {
 			return
 		}
 
-		p, err := s.mapper.NewPing(ctx, id, cfg)
-		if err != nil {
-			log.Printf("handleAddPingMonitor %s: %v", r.URL.String(), err)
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		s.monitor.AddWithMaintenance(ctx, p, config.MaintenancePtr(cfg.Maintenance))
-
-		s.saveConfig(w)
+		s.change(ctx, w, http.StatusInternalServerError, func() error {
+			p, err := s.mapper.NewPing(ctx, id, cfg)
+			if err != nil {
+				return err
+			}
+			s.monitor.AddWithMaintenance(ctx, p, config.MaintenancePtr(cfg.Maintenance))
+			return nil
+		})
 	}
 }
 
@@ -1034,16 +1046,14 @@ func (s *Server) handleAddDockerMonitor(ctx context.Context) http.HandlerFunc {
 			return
 		}
 
-		d, err := s.mapper.NewDocker(ctx, id, cfg)
-		if err != nil {
-			log.Printf("handleAddDockerMonitor %s: %v", r.URL.String(), err)
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		s.monitor.AddWithMaintenance(ctx, d, config.MaintenancePtr(cfg.Maintenance))
-
-		s.saveConfig(w)
+		s.change(ctx, w, http.StatusInternalServerError, func() error {
+			d, err := s.mapper.NewDocker(ctx, id, cfg)
+			if err != nil {
+				return err
+			}
+			s.monitor.AddWithMaintenance(ctx, d, config.MaintenancePtr(cfg.Maintenance))
+			return nil
+		})
 	}
 }
 
@@ -1067,16 +1077,14 @@ func (s *Server) handleAddK8sEventsMonitor(ctx context.Context) http.HandlerFunc
 			return
 		}
 
-		m, err := s.mapper.NewK8sEvents(ctx, id, cfg)
-		if err != nil {
-			log.Printf("handleAddK8sEventsMonitor %s: %v", r.URL.String(), err)
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		s.monitor.Add(ctx, m)
-
-		s.saveConfig(w)
+		s.change(ctx, w, http.StatusInternalServerError, func() error {
+			m, err := s.mapper.NewK8sEvents(ctx, id, cfg)
+			if err != nil {
+				return err
+			}
+			s.monitor.Add(ctx, m)
+			return nil
+		})
 	}
 }
 
@@ -1100,16 +1108,14 @@ func (s *Server) handleAddK8sNodesMonitor(ctx context.Context) http.HandlerFunc 
 			return
 		}
 
-		m, err := s.mapper.NewK8sNodes(ctx, id, cfg)
-		if err != nil {
-			log.Printf("handleAddK8sNodesMonitor %s: %v", r.URL.String(), err)
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		s.monitor.Add(ctx, m)
-
-		s.saveConfig(w)
+		s.change(ctx, w, http.StatusInternalServerError, func() error {
+			m, err := s.mapper.NewK8sNodes(ctx, id, cfg)
+			if err != nil {
+				return err
+			}
+			s.monitor.Add(ctx, m)
+			return nil
+		})
 	}
 }
 
@@ -1133,16 +1139,14 @@ func (s *Server) handleAddK8sServiceMonitor(ctx context.Context) http.HandlerFun
 			return
 		}
 
-		m, err := s.mapper.NewK8sService(ctx, id, cfg)
-		if err != nil {
-			log.Printf("handleAddK8sServiceMonitor %s: %v", r.URL.String(), err)
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		s.monitor.Add(ctx, m)
-
-		s.saveConfig(w)
+		s.change(ctx, w, http.StatusInternalServerError, func() error {
+			m, err := s.mapper.NewK8sService(ctx, id, cfg)
+			if err != nil {
+				return err
+			}
+			s.monitor.Add(ctx, m)
+			return nil
+		})
 	}
 }
 
@@ -1166,16 +1170,14 @@ func (s *Server) handleAddK8sCNPGMonitor(ctx context.Context) http.HandlerFunc {
 			return
 		}
 
-		m, err := s.mapper.NewK8sCNPG(ctx, id, cfg)
-		if err != nil {
-			log.Printf("handleAddK8sCNPGMonitor %s: %v", r.URL.String(), err)
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		s.monitor.Add(ctx, m)
-
-		s.saveConfig(w)
+		s.change(ctx, w, http.StatusInternalServerError, func() error {
+			m, err := s.mapper.NewK8sCNPG(ctx, id, cfg)
+			if err != nil {
+				return err
+			}
+			s.monitor.Add(ctx, m)
+			return nil
+		})
 	}
 }
 
@@ -1263,66 +1265,80 @@ func (s *Server) handleRestartHealthcheckContainers(ctx context.Context) http.Ha
 func (s *Server) SetConfig(ctx context.Context, cfg config.MonitoringConfig) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	_, err := s.setConfigLocked(ctx, cfg)
+	return err
+}
+
+// setConfigLocked applies cfg and returns the names of the monitors it
+// added. The caller holds s.mu.
+func (s *Server) setConfigLocked(ctx context.Context, cfg config.MonitoringConfig) (map[string]bool, error) {
+	names := map[string]bool{}
 
 	// Update the allowed restart containers in the mapper
 	s.mapper.AllowedRestartContainers = cfg.AllowedRestartContainers
 
 	cpu, err := s.mapper.NewCpu(ctx, cfg.System.CPU)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	s.monitor.AddWithMaintenance(ctx, cpu, config.MaintenancePtr(cfg.System.CPU.Maintenance))
+	names[cpu.Name()] = true
 	log.Printf("Set CPU %v", cpu)
 
 	mem, err := s.mapper.NewMem(ctx, cfg.System.Memory)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	s.monitor.AddWithMaintenance(ctx, mem, config.MaintenancePtr(cfg.System.Memory.Maintenance))
+	names[mem.Name()] = true
 	log.Printf("Set MEM %v", mem)
 
 	for name, i := range cfg.Disk {
 		newDisk, err := s.mapper.NewDisk(ctx, name, i)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		s.monitor.AddWithMaintenance(ctx, newDisk, config.MaintenancePtr(i.Maintenance))
+		names[newDisk.Name()] = true
 		log.Printf("Added Disk %v", newDisk)
 	}
 
 	for name, i := range cfg.Healthcheck {
 		newHealth, err := s.mapper.NewHealthcheck(ctx, name, i)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		s.monitor.AddWithMaintenance(ctx, newHealth, config.MaintenancePtr(i.Maintenance))
+		names[newHealth.Name()] = true
 		log.Printf("Added Healthcheck %v", newHealth)
 	}
 
 	for name, i := range cfg.Ping {
 		if i.AmberThreshold <= 0 {
-			return fmt.Errorf("Ping monitor '%s' missing required amberThreshold", name)
+			return nil, fmt.Errorf("Ping monitor '%s' missing required amberThreshold", name)
 		}
 		newPing, err := s.mapper.NewPing(ctx, name, i)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		s.monitor.AddWithMaintenance(ctx, newPing, config.MaintenancePtr(i.Maintenance))
+		names[newPing.Name()] = true
 		log.Printf("Added Ping %v", newPing)
 	}
 
 	for name, i := range cfg.Docker {
 		newDocker, err := s.mapper.NewDocker(ctx, name, i)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		s.monitor.AddWithMaintenance(ctx, newDocker, config.MaintenancePtr(i.Maintenance))
+		names[newDocker.Name()] = true
 		log.Printf("Added Docker %v", newDocker)
 	}
 
 	if s.config.Kubernetes.Enabled {
-		if err := s.addK8sMonitors(ctx, cfg); err != nil {
-			return err
+		if err := s.addK8sMonitors(ctx, cfg, names); err != nil {
+			return nil, err
 		}
 	}
 
@@ -1331,18 +1347,19 @@ func (s *Server) SetConfig(ctx context.Context, cfg config.MonitoringConfig) err
 
 	log.Printf("Configuration applied")
 
-	return nil
-
+	return names, nil
 }
 
-// addK8sMonitors adds the Kubernetes monitors from cfg. The caller holds s.mu.
-func (s *Server) addK8sMonitors(ctx context.Context, cfg config.MonitoringConfig) error {
+// addK8sMonitors adds the Kubernetes monitors from cfg and records their
+// names. The caller holds s.mu.
+func (s *Server) addK8sMonitors(ctx context.Context, cfg config.MonitoringConfig, names map[string]bool) error {
 	for name, i := range cfg.K8sEvents {
 		m, err := s.mapper.NewK8sEvents(ctx, name, i)
 		if err != nil {
 			return err
 		}
 		s.monitor.Add(ctx, m)
+		names[m.Name()] = true
 		log.Printf("Added K8s Events %v", m)
 	}
 
@@ -1352,6 +1369,7 @@ func (s *Server) addK8sMonitors(ctx context.Context, cfg config.MonitoringConfig
 			return err
 		}
 		s.monitor.Add(ctx, m)
+		names[m.Name()] = true
 		log.Printf("Added K8s Nodes %v", m)
 	}
 
@@ -1361,6 +1379,7 @@ func (s *Server) addK8sMonitors(ctx context.Context, cfg config.MonitoringConfig
 			return err
 		}
 		s.monitor.Add(ctx, m)
+		names[m.Name()] = true
 		log.Printf("Added K8s Service %v", m)
 	}
 
@@ -1370,7 +1389,98 @@ func (s *Server) addK8sMonitors(ctx context.Context, cfg config.MonitoringConfig
 			return err
 		}
 		s.monitor.Add(ctx, m)
+		names[m.Name()] = true
 		log.Printf("Added K8s CNPG %v", m)
 	}
 	return nil
+}
+
+// closeMonitor releases a monitor's resources, e.g. Docker client connections.
+func (s *Server) closeMonitor(name string) {
+	if m := s.monitor.Get(name); m != nil {
+		if closer, ok := m.(io.Closer); ok {
+			if err := closer.Close(); err != nil {
+				log.Printf("Error closing monitor %s: %v", name, err)
+			}
+		}
+	}
+}
+
+// replaceConfigLocked makes cfg the running config with the same code as
+// SetConfig, and removes the monitors cfg no longer has. The caller holds s.mu.
+func (s *Server) replaceConfigLocked(ctx context.Context, cfg *config.Config) error {
+	if cfg.Web != s.config.Web {
+		log.Printf("config: web address changed to %s:%d; restart lmon to use it", cfg.Web.Host, cfg.Web.Port)
+	}
+	s.config = cfg
+	keep, err := s.setConfigLocked(ctx, cfg.Monitoring)
+	if err != nil {
+		return err
+	}
+	for _, name := range s.monitor.Names() {
+		if keep[name] {
+			continue
+		}
+		m := s.monitor.Get(name)
+		if m == nil {
+			continue
+		}
+		s.closeMonitor(name)
+		if err := s.monitor.Remove(m); err == nil {
+			log.Printf("Removed %s", name)
+		}
+	}
+	return nil
+}
+
+// reloadConfigLocked reads the stored config and makes it the running one.
+// The caller holds s.mu.
+func (s *Server) reloadConfigLocked(ctx context.Context) error {
+	cfg, err := s.loader.Reload(ctx)
+	if err != nil {
+		return err
+	}
+	return s.replaceConfigLocked(ctx, cfg)
+}
+
+// StartStateRefresh checks the state store every interval for changes by
+// other lmon instances: it reloads the users and applies a changed config.
+func (s *Server) StartStateRefresh(ctx context.Context, every time.Duration) {
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		ticker := time.NewTicker(every)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.refreshState(ctx)
+			}
+		}
+	}()
+}
+
+func (s *Server) refreshState(ctx context.Context) {
+	if store := s.authStore(); store != nil {
+		if err := store.Refresh(ctx); err != nil {
+			log.Printf("refresh users: %v", err)
+		}
+	}
+	changed, err := s.loader.Changed(ctx)
+	if err != nil {
+		log.Printf("refresh config: %v", err)
+		return
+	}
+	if !changed {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.reloadConfigLocked(ctx); err != nil {
+		log.Printf("refresh config: %v", err)
+		return
+	}
+	log.Printf("config: applied a change from the state store")
 }

@@ -312,6 +312,16 @@ func (s *Service) Size() int {
 	return s.monitors.Size()
 }
 
+// Names returns the names of the monitors in the service.
+func (s *Service) Names() []string {
+	var names []string
+	s.monitors.Range(func(name string, _ Monitor) bool {
+		names = append(names, name)
+		return true
+	})
+	return names
+}
+
 // Get retrieves a monitor by its name. Returns nil if the monitor is not found.
 func (s *Service) Get(name string) Monitor {
 	m, _ := s.monitors.Load(name)

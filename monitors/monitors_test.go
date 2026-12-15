@@ -623,3 +623,14 @@ func TestService_TimedOutCheckIsAnError(t *testing.T) {
 	assert.Equal(t, RAGError, svc.Results()["blocking"].Status)
 	assert.Equal(t, 1, svc.GetFailureCount("blocking"))
 }
+
+func TestService_Names(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s := NewService(ctx, time.Hour, time.Second, nil)
+	assert.Empty(t, s.Names())
+	a, b := NewMockMonitor("a", "test"), NewMockMonitor("b", "test")
+	s.Add(ctx, a)
+	s.Add(ctx, b)
+	assert.ElementsMatch(t, []string{a.Name(), b.Name()}, s.Names())
+}

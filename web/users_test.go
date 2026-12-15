@@ -171,3 +171,11 @@ func TestFramingRefused(t *testing.T) {
 	rec = do(t, s2, "GET", "/config", testAdmin, nil)
 	assert.Equal(t, "DENY", rec.Header().Get("X-Frame-Options"))
 }
+
+func TestWriteUserError_StateStore(t *testing.T) {
+	for err, code := range map[error]int{auth.ErrConflict: http.StatusConflict, auth.ErrNotLoaded: http.StatusServiceUnavailable} {
+		rec := httptest.NewRecorder()
+		writeUserError(rec, err)
+		assert.Equal(t, code, rec.Code)
+	}
+}
