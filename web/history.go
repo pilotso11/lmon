@@ -3,6 +3,7 @@ package web
 import (
 	"html/template"
 	"log"
+	"maps"
 	"net/http"
 	"strconv"
 	"sync"
@@ -139,6 +140,7 @@ func (s *Server) handleHistoryPage(w http.ResponseWriter, r *http.Request) {
 		"default_ping_icon":   "",
 		"default_docker_icon": "",
 	}
+	maps.Copy(data, s.pageAuthData(r))
 
 	if dbAvailable {
 		from := time.Now().Add(-24 * time.Hour)
