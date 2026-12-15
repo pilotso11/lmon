@@ -1,0 +1,252 @@
+package config
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"lmon/objstore"
+	"lmon/objstore/objstoretest"
+)
+
+const seedYAML = `monitoring:
+  interval: 42
+  disk:
+    root:
+      path: /
+      threshold: 80
+`
+
+// storeLoader returns a loader on fake whose local config file holds content
+// ("" means no local file).
+func storeLoader(t *testing.T, fake *objstoretest.Server, content string) *Loader {
+	t.Helper()
+	dir := t.TempDir()
+	if content != "" {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(content), 0o600))
+	}
+	l := NewLoader("config.yaml", []string{dir})
+	l.SetStore(fake.Client().Object("config.yaml"))
+	return l
+}
+
+func TestStore_SeedsFromLocalFileOnce(t *testing.T) {
+	fake := objstoretest.New(t)
+	l := storeLoader(t, fake, seedYAML)
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	assert.Equal(t, 42, cfg.Monitoring.Interval)
+	stored, ok := fake.Object("config.yaml")
+	require.True(t, ok)
+	assert.Equal(t, seedYAML, string(stored))
+	require.NoError(t, l.Ready())
+
+	// Later starts ignore the local file.
+	other := storeLoader(t, fake, "monitoring:\n  interval: 7\n")
+	cfg, err = other.Load()
+	require.NoError(t, err)
+	assert.Equal(t, 42, cfg.Monitoring.Interval)
+}
+
+func TestStore_SeedRace(t *testing.T) {
+	fake := objstoretest.New(t)
+	a := storeLoader(t, fake, "monitoring:\n  interval: 11\n")
+	b := storeLoader(t, fake, "monitoring:\n  interval: 22\n")
+	var wg sync.WaitGroup
+	var ca, cb *Config
+	var ea, eb error
+	wg.Add(2)
+	go func() { defer wg.Done(); ca, ea = a.Load() }()
+	go func() { defer wg.Done(); cb, eb = b.Load() }()
+	wg.Wait()
+	require.NoError(t, ea)
+	require.NoError(t, eb)
+	assert.Equal(t, ca.Monitoring.Interval, cb.Monitoring.Interval, "both load the one seeded object")
+	require.NoError(t, a.Ready())
+	require.NoError(t, b.Ready())
+}
+
+func TestStore_NoLocalFileSeedsEmpty(t *testing.T) {
+	fake := objstoretest.New(t)
+	l := storeLoader(t, fake, "")
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	assert.Equal(t, 60, cfg.Monitoring.Interval, "defaults")
+	_, ok := fake.Object("config.yaml")
+	assert.True(t, ok)
+}
+
+func TestStore_SaveAndReload(t *testing.T) {
+	fake := objstoretest.New(t)
+	a := storeLoader(t, fake, seedYAML)
+	cfg, err := a.Load()
+	require.NoError(t, err)
+
+	b := storeLoader(t, fake, "")
+	_, err = b.Load()
+	require.NoError(t, err)
+	changed, err := b.Changed(t.Context())
+	require.NoError(t, err)
+	assert.False(t, changed)
+
+	cfg.Monitoring.Interval = 5
+	cfg.Monitoring.Ping["gw"] = PingConfig{Address: "10.0.0.1", Timeout: 100, AmberThreshold: 50}
+	require.NoError(t, a.Save(cfg))
+	changed, err = a.Changed(t.Context())
+	require.NoError(t, err)
+	assert.False(t, changed, "own save is not a change")
+
+	changed, err = b.Changed(t.Context())
+	require.NoError(t, err)
+	assert.True(t, changed)
+	got, err := b.Reload(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 5, got.Monitoring.Interval)
+	assert.Equal(t, "10.0.0.1", got.Monitoring.Ping["gw"].Address)
+	assert.Contains(t, got.Monitoring.Disk, "root")
+}
+
+func TestStore_SaveConflict(t *testing.T) {
+	fake := objstoretest.New(t)
+	a := storeLoader(t, fake, seedYAML)
+	b := storeLoader(t, fake, "")
+	ca, err := a.Load()
+	require.NoError(t, err)
+	cb, err := b.Load()
+	require.NoError(t, err)
+
+	require.NoError(t, a.Save(ca))
+	assert.ErrorIs(t, b.Save(cb), ErrConflict)
+
+	_, err = b.Reload(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, b.Save(cb))
+}
+
+func TestStore_UnreachableAtStartThenRecovers(t *testing.T) {
+	fake := objstoretest.New(t)
+	fake.SetObject("config.yaml", []byte("monitoring:\n  interval: 77\n"))
+	fake.Fail(http.StatusServiceUnavailable)
+
+	l := storeLoader(t, fake, seedYAML)
+	cfg, err := l.Load()
+	require.NoError(t, err, "falls back to the local file")
+	assert.Equal(t, 42, cfg.Monitoring.Interval)
+	assert.ErrorIs(t, l.Ready(), ErrNotLoaded)
+	assert.ErrorIs(t, l.Save(cfg), ErrNotLoaded)
+	_, err = l.Changed(t.Context())
+	assert.Error(t, err)
+	_, err = l.Reload(t.Context())
+	assert.Error(t, err)
+
+	fake.Fail(0)
+	changed, err := l.Changed(t.Context())
+	require.NoError(t, err)
+	assert.True(t, changed, "not loaded counts as changed")
+	cfg, err = l.Reload(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 77, cfg.Monitoring.Interval)
+	require.NoError(t, l.Ready())
+	require.NoError(t, l.Save(cfg))
+}
+
+func TestStore_BadStoredYAMLFallsBack(t *testing.T) {
+	fake := objstoretest.New(t)
+	fake.SetObject("config.yaml", []byte("monitoring: [\n"))
+	l := storeLoader(t, fake, seedYAML)
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	assert.Equal(t, 42, cfg.Monitoring.Interval)
+	assert.ErrorIs(t, l.Ready(), ErrNotLoaded)
+}
+
+func TestStore_BadLocalFileCannotSeed(t *testing.T) {
+	fake := objstoretest.New(t)
+	l := storeLoader(t, fake, "monitoring: [\n")
+	_, err := l.Load()
+	assert.Error(t, err)
+	_, ok := fake.Object("config.yaml")
+	assert.False(t, ok)
+}
+
+func TestStore_EnvSecretsNotWritten(t *testing.T) {
+	t.Setenv("LMON_WEBHOOK_URL", "https://hooks.example/secret-token")
+	t.Setenv("LMON_DATABASE_URL", "postgres://u:secret-pass@db/lmon")
+	fake := objstoretest.New(t)
+	l := storeLoader(t, fake, "webhook:\n  url: https://hooks.example/from-file\n")
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	assert.Equal(t, "https://hooks.example/secret-token", cfg.Webhook.URL)
+	require.NoError(t, l.Save(cfg))
+
+	stored, _ := fake.Object("config.yaml")
+	assert.NotContains(t, string(stored), "secret-token")
+	assert.NotContains(t, string(stored), "secret-pass")
+	assert.Contains(t, string(stored), "https://hooks.example/from-file")
+}
+
+func TestStore_ChangedWhenObjectDeleted(t *testing.T) {
+	fake := objstoretest.New(t)
+	l := storeLoader(t, fake, seedYAML)
+	_, err := l.Load()
+	require.NoError(t, err)
+	// Simulate a different object by writing new content.
+	fake.SetObject("config.yaml", []byte("monitoring:\n  interval: 3\n"))
+	changed, err := l.Changed(t.Context())
+	require.NoError(t, err)
+	assert.True(t, changed)
+}
+
+func TestFileMode_NoStore(t *testing.T) {
+	l := NewLoader("config.yaml", []string{t.TempDir()})
+	_, err := l.Load()
+	require.NoError(t, err)
+	assert.NoError(t, l.Ready())
+	changed, err := l.Changed(t.Context())
+	require.NoError(t, err)
+	assert.False(t, changed)
+	cfg, err := l.Reload(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 60, cfg.Monitoring.Interval)
+}
+
+// notFoundOnce reports the object as missing on its first Load, as if another
+// instance seeds it between our GET and our PUT.
+type notFoundOnce struct {
+	Backend interface {
+		Load(context.Context) ([]byte, string, error)
+		Save(context.Context, []byte, string) (string, error)
+	}
+	done bool
+}
+
+func (n *notFoundOnce) Load(ctx context.Context) ([]byte, string, error) {
+	if !n.done {
+		n.done = true
+		return nil, "", objstore.ErrNotFound
+	}
+	return n.Backend.Load(ctx)
+}
+
+func (n *notFoundOnce) Save(ctx context.Context, d []byte, v string) (string, error) {
+	return n.Backend.Save(ctx, d, v)
+}
+
+func TestStore_SeedConflictLoadsOther(t *testing.T) {
+	fake := objstoretest.New(t)
+	fake.SetObject("config.yaml", []byte("monitoring:\n  interval: 99\n"))
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(seedYAML), 0o600))
+	l := NewLoader("config.yaml", []string{dir})
+	l.SetStore(&notFoundOnce{Backend: fake.Client().Object("config.yaml")})
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	assert.Equal(t, 99, cfg.Monitoring.Interval)
+	require.NoError(t, l.Ready())
+}

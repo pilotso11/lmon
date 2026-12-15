@@ -1,15 +1,21 @@
 package config
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 
 	"github.com/robfig/cron/v3"
 	"github.com/spf13/viper"
+
+	"lmon/objstore"
 )
 
 // Mode represents the operating mode of the lmon instance.
@@ -234,7 +240,25 @@ type Loader struct {
 	paths   []string
 	name    string
 	cfgType string
+
+	// store keeps the config in an object store; nil means the config file
+	// is the only copy.
+	store objstore.Backend
+
+	mu      sync.Mutex // guards the fields below, read by the refresh loop
+	version string
+	stored  []byte // the object as last loaded or saved; Save keeps its URLs
+	loaded  bool
 }
+
+var (
+	ErrConflict  = objstore.ErrConflict
+	ErrNotLoaded = objstore.ErrNotLoaded
+)
+
+// SetStore keeps the config in an object store. The local config file only
+// seeds the store when the object does not exist yet.
+func (l *Loader) SetStore(b objstore.Backend) { l.store = b }
 
 // NewLoader creates a new Loader instance.
 // If cfgFilename is empty, it defaults to "config.yaml".
@@ -337,9 +361,18 @@ func bindEnvKeys(v *viper.Viper, section string, fields any) {
 	}
 }
 
-// Load loads the configuration from file and environment variables
+// Load loads the configuration from file (or the store) and environment
+// variables. If the store can't be read, Load uses the local file and Ready
+// reports ErrNotLoaded until Reload succeeds.
 func (l *Loader) Load() (*Config, error) {
-	config := Config{}
+	if l.store != nil {
+		cfg, err := l.Reload(context.Background())
+		if err == nil {
+			return cfg, nil
+		}
+		log.Printf("config: state store unavailable, using the local config file; changes are refused until it loads: %v", err)
+		l.setState(nil, "", false)
+	}
 
 	l.init()
 
@@ -351,6 +384,124 @@ func (l *Loader) Load() (*Config, error) {
 			return nil, fmt.Errorf("error reading config file: %w", err)
 		}
 	}
+	return l.decode()
+}
+
+// Reload reads the config from the store. Unlike Load it never falls back to
+// the local file: on error the loader is left as it was. Without a store it
+// is Load.
+func (l *Loader) Reload(ctx context.Context) (*Config, error) {
+	if l.store == nil {
+		return l.Load()
+	}
+	data, version, err := l.fetch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	old := l.v
+	l.v = viper.New()
+	l.init()
+	if err := l.v.ReadConfig(bytes.NewReader(data)); err != nil {
+		l.v = old
+		return nil, fmt.Errorf("error reading stored config: %w", err)
+	}
+	cfg, err := l.decode()
+	if err != nil {
+		l.v = old
+		return nil, err
+	}
+	l.setState(data, version, true)
+	return cfg, nil
+}
+
+// fetch gets the stored config. A missing object is seeded from the local
+// config file; if another instance seeds it first, fetch reads theirs.
+func (l *Loader) fetch(ctx context.Context) ([]byte, string, error) {
+	data, version, err := l.store.Load(ctx)
+	if !errors.Is(err, objstore.ErrNotFound) {
+		return data, version, err
+	}
+	seed, err := l.localFile()
+	if err != nil {
+		return nil, "", err
+	}
+	version, err = l.store.Save(ctx, seed, "")
+	if errors.Is(err, objstore.ErrConflict) {
+		return l.store.Load(ctx)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	log.Printf("config: seeded the state store from the local config file")
+	return seed, version, nil
+}
+
+// localFile returns the local config file, or nothing when there is none. A
+// file viper can't parse is an error, so it never seeds the store.
+func (l *Loader) localFile() ([]byte, error) {
+	v := l.fileViper()
+	if err := v.ReadInConfig(); err != nil {
+		var notFound viper.ConfigFileNotFoundError
+		if errors.As(err, &notFound) {
+			return []byte{}, nil
+		}
+		return nil, fmt.Errorf("error reading config file: %w", err)
+	}
+	return os.ReadFile(v.ConfigFileUsed())
+}
+
+// fileViper is a viper for the local config file only: no env, no defaults.
+func (l *Loader) fileViper() *viper.Viper {
+	v := viper.New()
+	v.SetConfigType(l.cfgType)
+	v.SetConfigName(l.name)
+	for _, path := range l.paths {
+		v.AddConfigPath(path)
+	}
+	return v
+}
+
+// Changed reports whether the stored config differs from the one loaded.
+// Without a store it is always false.
+func (l *Loader) Changed(ctx context.Context) (bool, error) {
+	if l.store == nil {
+		return false, nil
+	}
+	_, version, err := l.store.Load(ctx)
+	if errors.Is(err, objstore.ErrNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return !l.loaded || version != l.version, nil
+}
+
+// Ready returns ErrNotLoaded while the store has not been read, so a change
+// can be refused before it is applied.
+func (l *Loader) Ready() error {
+	if l.store == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.loaded {
+		return ErrNotLoaded
+	}
+	return nil
+}
+
+func (l *Loader) setState(data []byte, version string, loaded bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.stored, l.version, l.loaded = data, version, loaded
+}
+
+// decode unmarshals l.v and applies the defaults that are not viper defaults.
+func (l *Loader) decode() (*Config, error) {
+	config := Config{}
 
 	// Unmarshal config
 	if err := l.v.Unmarshal(&config); err != nil {
@@ -453,6 +604,9 @@ func (l *Loader) setDefaults() {
 
 // Save saves the configuration to a file
 func (l *Loader) Save(config *Config) error {
+	if err := l.Ready(); err != nil {
+		return err
+	}
 	// Write from a fresh viper without env bindings: viper writes bound env
 	// values into the file, and LMON_DATABASE_URL and LMON_WEBHOOK_URL hold secrets.
 	fileWebhookURL, err := l.fileValue("webhook.url")
@@ -501,6 +655,10 @@ func (l *Loader) Save(config *Config) error {
 
 	l.saveClusterSettings(config, fileDatabaseURL)
 
+	if l.store != nil {
+		return l.saveToStore()
+	}
+
 	// overwrite the config file or create it if it doesn't exist
 	err = l.v.WriteConfig()
 	var configFileNotFoundError viper.ConfigFileNotFoundError
@@ -511,6 +669,23 @@ func (l *Loader) Save(config *Config) error {
 	if err != nil {
 		return fmt.Errorf("error saving config: %w", err)
 	}
+	return nil
+}
+
+// saveToStore writes l.v to the store if no one changed it since it was loaded.
+func (l *Loader) saveToStore() error {
+	var buf bytes.Buffer
+	if err := l.v.WriteConfigTo(&buf); err != nil {
+		return fmt.Errorf("error saving config: %w", err)
+	}
+	l.mu.Lock()
+	version := l.version
+	l.mu.Unlock()
+	newVersion, err := l.store.Save(context.Background(), buf.Bytes(), version)
+	if err != nil {
+		return fmt.Errorf("error saving config: %w", err)
+	}
+	l.setState(buf.Bytes(), newVersion, true)
 	return nil
 }
 
@@ -622,16 +797,22 @@ func (l *Loader) saveClusterSettings(config *Config, fileDatabaseURL string) {
 	l.saveK8sMonitors(config)
 }
 
-// fileValue returns key as stored in the config file, ignoring env and
-// defaults. A missing file gives "". Any other read error is returned so Save
-// does not overwrite a file it could not read.
+// fileValue returns key as stored in the config file (or the stored object),
+// ignoring env and defaults. A missing file gives "". Any other read error is
+// returned so Save does not overwrite a file it could not read.
 func (l *Loader) fileValue(key string) (string, error) {
-	v := viper.New()
-	v.SetConfigType(l.cfgType)
-	v.SetConfigName(l.name)
-	for _, path := range l.paths {
-		v.AddConfigPath(path)
+	if l.store != nil {
+		l.mu.Lock()
+		data := l.stored
+		l.mu.Unlock()
+		v := viper.New()
+		v.SetConfigType(l.cfgType)
+		if err := v.ReadConfig(bytes.NewReader(data)); err != nil {
+			return "", fmt.Errorf("read config before save: %w", err)
+		}
+		return v.GetString(key), nil
 	}
+	v := l.fileViper()
 	if err := v.ReadInConfig(); err != nil {
 		var notFound viper.ConfigFileNotFoundError
 		if errors.As(err, &notFound) {
