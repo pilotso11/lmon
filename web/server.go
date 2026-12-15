@@ -26,7 +26,6 @@ import (
 	"time"
 
 	"lmon/aggregator"
-	"lmon/auth"
 	"lmon/config"
 	"lmon/db"
 	"lmon/monitors"
@@ -121,21 +120,21 @@ func (w *customResponseWriter) Header() http.Header {
 // Server encapsulates the HTTP server, configuration, and monitoring services.
 // It manages the lifecycle of the web server, routes, and provides thread-safe access to configuration.
 type Server struct {
-	mu              sync.Mutex                 // Mutex to protect concurrent access to config.
-	config          *config.Config             // Application configuration.
-	loader          *config.Loader             // Configuration loader for persisting config changes.
-	monitor         *monitors.Service          // Monitoring service for system and custom checks.
-	httpServer      *http.Server               // Underlying HTTP server instance.
-	ctx             context.Context            // Context for server lifecycle and cancellation.
-	router          *http.ServeMux             // HTTP request router.
-	ServerUrl       string                     // URL where the server is accessible.
-	mapper          mapper.Mapper              // Mapper for creating monitor implementations from config.
-	listener        net.Listener               // Network listener for incoming connections.
-	store           db.Store                   // Optional database store for metrics persistence.
-	auth            atomic.Pointer[auth.Store] // Optional user store; nil means logins are off.
-	writer          *db.BufferedWriter         // Optional buffered writer for async DB writes.
-	snapshotStarted bool                       // Guards against multiple startSnapshotWriter calls.
-	wg              sync.WaitGroup             // Tracks background goroutines for clean shutdown.
+	mu              sync.Mutex                // Mutex to protect concurrent access to config.
+	config          *config.Config            // Application configuration.
+	loader          *config.Loader            // Configuration loader for persisting config changes.
+	monitor         *monitors.Service         // Monitoring service for system and custom checks.
+	httpServer      *http.Server              // Underlying HTTP server instance.
+	ctx             context.Context           // Context for server lifecycle and cancellation.
+	router          *http.ServeMux            // HTTP request router.
+	ServerUrl       string                    // URL where the server is accessible.
+	mapper          mapper.Mapper             // Mapper for creating monitor implementations from config.
+	listener        net.Listener              // Network listener for incoming connections.
+	store           db.Store                  // Optional database store for metrics persistence.
+	auth            atomic.Pointer[authState] // Optional logins; nil means they are off.
+	writer          *db.BufferedWriter        // Optional buffered writer for async DB writes.
+	snapshotStarted bool                      // Guards against multiple startSnapshotWriter calls.
+	wg              sync.WaitGroup            // Tracks background goroutines for clean shutdown.
 	// dashboard serves "/" and "/index.html". It is swapped for the aggregator
 	// view after routes are registered, while requests may be in flight.
 	dashboard atomic.Pointer[http.HandlerFunc]

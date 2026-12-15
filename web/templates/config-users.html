@@ -1,6 +1,6 @@
 {{ define "config-users" }}
 <div class="card-header">Users</div>
-<div class="card-body">
+<div class="card-body" id="users-card-body" data-current-user="{{ if .User }}{{ .User.Email }}{{ end }}">
     <table class="table table-sm align-middle" id="users-table" aria-label="Users">
         <thead>
             <tr><th>Email</th><th>Role</th><th></th></tr>

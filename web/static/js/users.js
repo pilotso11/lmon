@@ -32,6 +32,12 @@ function userRow(user) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ role: select.value }),
       });
+      const me = document.getElementById("users-card-body").dataset.currentUser;
+      if (user.email === me && select.value !== "admin") {
+        // You just removed your own admin role: settings are no longer yours.
+        window.location.href = "/";
+        return;
+      }
       showToast("Saved", `${user.email} is now ${select.value}`);
     } catch (e) {
       handleFetchError(e, "Change role failed");

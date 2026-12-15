@@ -27,6 +27,7 @@ const (
 
 var viewPaths = map[string]bool{
 	"/":            true,
+	"/favicon.ico": true,
 	"/index.html":  true,
 	"/mobile":      true,
 	"/history":     true,
@@ -125,7 +126,9 @@ func hostPort(host, scheme string) string {
 // lmon is plain http, so trust X-Forwarded-Proto when it is set.
 func requestScheme(r *http.Request) string {
 	if p := r.Header.Get("X-Forwarded-Proto"); p != "" {
-		return p
+		// Chained proxies append; the first entry is the browser's.
+		first, _, _ := strings.Cut(p, ",")
+		return strings.TrimSpace(first)
 	}
 	if r.TLS != nil {
 		return "https"
@@ -142,7 +145,7 @@ func WriteJSONError(w http.ResponseWriter, code int, msg string) {
 
 // deny writes JSON for API calls and a small HTML page for browsers.
 func deny(w http.ResponseWriter, r *http.Request, code int, msg string) {
-	if strings.HasPrefix(r.URL.Path, "/api/") {
+	if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/metrics" {
 		WriteJSONError(w, code, msg)
 		return
 	}

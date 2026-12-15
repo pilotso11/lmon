@@ -35,11 +35,10 @@ func TestNewStore_RejectsBadAdminEmail(t *testing.T) {
 
 func TestNewStore_BadFileFails(t *testing.T) {
 	cases := map[string]string{
-		"not json":    "{",
-		"bad role":    `{"users":[{"email":"a@example.com","role":"owner"}]}`,
-		"bad email":   `{"users":[{"email":"nope","role":"view"}]}`,
-		"duplicate":   `{"users":[{"email":"a@example.com","role":"view"},{"email":"A@example.com","role":"admin"}]}`,
-		"lists admin": `{"users":[{"email":"admin@example.com","role":"view"}]}`,
+		"not json":  "{",
+		"bad role":  `{"users":[{"email":"a@example.com","role":"owner"}]}`,
+		"bad email": `{"users":[{"email":"nope","role":"view"}]}`,
+		"duplicate": `{"users":[{"email":"a@example.com","role":"view"},{"email":"A@example.com","role":"admin"}]}`,
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -88,6 +87,25 @@ func TestStore_Validation(t *testing.T) {
 	assert.ErrorIs(t, s.Create(admin, RoleView), ErrProtected)
 	assert.ErrorIs(t, s.Update(admin, RoleView), ErrProtected)
 	assert.ErrorIs(t, s.Delete(admin), ErrProtected)
+}
+
+func TestNewStore_EmptyFileMeansNoUsers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	s, err := NewStore(path, admin)
+	require.NoError(t, err)
+	assert.Empty(t, s.List())
+}
+
+func TestNewStore_FileEntryForEnvAdminIsIgnored(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	body := `{"users":[{"email":"admin@example.com","role":"view"},{"email":"a@example.com","role":"view"}]}`
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+	s, err := NewStore(path, admin)
+	require.NoError(t, err)
+	role, _ := s.Lookup(admin)
+	assert.Equal(t, RoleAdmin, role)
+	assert.Equal(t, []User{{Email: "a@example.com", Role: RoleView}}, s.List())
 }
 
 func TestStore_LookupUnknown(t *testing.T) {

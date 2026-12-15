@@ -12,12 +12,26 @@ import (
 // auth.Middleware. The store is read per request, so the call is safe at any
 // time, but call it before Start so no request is served without it.
 func (s *Server) SetAuth(store *auth.Store) {
-	s.auth.Store(store)
+	s.auth.Store(&authState{store: store, handler: auth.Middleware(store)(s.router)})
+}
+
+// authState keeps the store and the handler built from it together, so a
+// request never sees one without the other.
+type authState struct {
+	store   *auth.Store
+	handler http.Handler
+}
+
+func (s *Server) authStore() *auth.Store {
+	if st := s.auth.Load(); st != nil {
+		return st.store
+	}
+	return nil
 }
 
 func (s *Server) serveWithAuth(w http.ResponseWriter, r *http.Request) {
-	if store := s.auth.Load(); store != nil {
-		auth.Middleware(store)(s.router).ServeHTTP(w, r)
+	if st := s.auth.Load(); st != nil {
+		st.handler.ServeHTTP(w, r)
 		return
 	}
 	s.router.ServeHTTP(w, r)
@@ -25,7 +39,7 @@ func (s *Server) serveWithAuth(w http.ResponseWriter, r *http.Request) {
 
 // pageAuthData is merged into every page's template data.
 func (s *Server) pageAuthData(r *http.Request) map[string]any {
-	store := s.auth.Load()
+	store := s.authStore()
 	if store == nil {
 		return map[string]any{"AuthEnabled": false, "User": (*auth.User)(nil), "IsAdmin": true, "AdminEmail": ""}
 	}
@@ -58,7 +72,7 @@ func writeUserError(w http.ResponseWriter, err error) {
 
 // usersStore returns the store, or writes 404 when logins are off.
 func (s *Server) usersStore(w http.ResponseWriter) *auth.Store {
-	store := s.auth.Load()
+	store := s.authStore()
 	if store == nil {
 		auth.WriteJSONError(w, http.StatusNotFound, "logins are off")
 	}
@@ -67,8 +81,8 @@ func (s *Server) usersStore(w http.ResponseWriter) *auth.Store {
 
 func readUserBody(w http.ResponseWriter, r *http.Request) (auth.Role, bool) {
 	var body userBody
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeUserError(w, auth.ErrInvalidRole)
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		auth.WriteJSONError(w, http.StatusBadRequest, "invalid request body: want {\"role\":\"view\"} or {\"role\":\"admin\"}")
 		return "", false
 	}
 	return body.Role, true

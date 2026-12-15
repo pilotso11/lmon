@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/mail"
 	"os"
 	"path/filepath"
@@ -83,6 +84,9 @@ func NewStore(path, adminEmail string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read users file: %w", err)
 	}
+	if len(strings.TrimSpace(string(data))) == 0 {
+		return s, nil
+	}
 	var f usersFile
 	if err := json.Unmarshal(data, &f); err != nil {
 		return nil, fmt.Errorf("parse users file %s: %w", path, err)
@@ -95,7 +99,9 @@ func NewStore(path, adminEmail string) (*Store, error) {
 		case !u.Role.Valid():
 			return nil, fmt.Errorf("users file %s: %q role %q: %w", path, u.Email, u.Role, ErrInvalidRole)
 		case email == admin:
-			return nil, fmt.Errorf("users file %s: %q: %w", path, u.Email, ErrProtected)
+			// The env var wins, e.g. after handing the admin role to a file user.
+			log.Printf("users file %s: %s is LMON_ADMIN_EMAIL; ignoring its file entry", path, u.Email)
+			continue
 		}
 		if _, dup := s.users[email]; dup {
 			return nil, fmt.Errorf("users file %s: %q: %w", path, u.Email, ErrExists)

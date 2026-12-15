@@ -20,6 +20,7 @@ func TestClassify(t *testing.T) {
 		{"GET", "/", ClassView},
 		{"GET", "/index.html", ClassView},
 		{"GET", "/mobile", ClassView},
+		{"GET", "/favicon.ico", ClassView},
 		{"GET", "/history", ClassView},
 		{"GET", "/metrics", ClassView},
 		{"GET", "/static/js/utils.js", ClassView},
@@ -115,6 +116,10 @@ func TestMiddleware_DenyFormat(t *testing.T) {
 	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 	assert.Contains(t, rec.Body.String(), `"message"`)
 
+	rec = serve(t, s, "GET", "/metrics", "", nil)
+	assert.Equal(t, 401, rec.Code)
+	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+
 	rec = serve(t, s, "GET", "/config", "viewer@example.com", nil)
 	assert.Equal(t, 403, rec.Code)
 	assert.True(t, strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html"))
@@ -135,6 +140,7 @@ func TestMiddleware_OriginCheck(t *testing.T) {
 		{"origin null", map[string]string{"Origin": "null"}, 403},
 		{"explicit default port behind TLS proxy", map[string]string{"Origin": "https://lmon.example.com:443", "X-Forwarded-Proto": "https"}, 200},
 		{"different port", map[string]string{"Origin": "http://lmon.example.com:8443"}, 403},
+		{"proxy list in forwarded proto", map[string]string{"Origin": "https://lmon.example.com:443", "X-Forwarded-Proto": "https, http"}, 200},
 		{"no origin or referer", nil, 403},
 	}
 	for _, c := range cases {
