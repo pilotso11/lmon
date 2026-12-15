@@ -1471,11 +1471,16 @@ func (s *Server) closeMonitor(name string) {
 }
 
 // replaceConfigLocked makes cfg the running config with the same code as
-// SetConfig, and removes the monitors cfg no longer has. The caller holds s.mu.
+// SetConfig, and removes the monitors cfg no longer has. Web, Kubernetes,
+// aggregator and database settings keep their startup values. The caller
+// holds s.mu.
 func (s *Server) replaceConfigLocked(ctx context.Context, cfg *config.Config) error {
 	if changed := restartOnlyChanges(s.config, cfg); len(changed) > 0 {
 		log.Printf("config: %s settings changed in the state store; restart lmon to use them", strings.Join(changed, ", "))
 	}
+	// These only take effect at startup, so keep the values this node runs on.
+	cfg.Web, cfg.Kubernetes = s.config.Web, s.config.Kubernetes
+	cfg.Aggregator, cfg.Database = s.config.Aggregator, s.config.Database
 	running := s.runningConfigLocked()
 	old := s.config
 	s.config = cfg // k8s monitors are built when cfg enables them
@@ -1501,8 +1506,7 @@ func (s *Server) replaceConfigLocked(ctx context.Context, cfg *config.Config) er
 }
 
 // restartOnlyChanges names the sections that differ between old and next and
-// only take effect at startup. The new values are kept, so a save does not
-// undo the other instance's change, but lmon runs on the old ones.
+// only take effect at startup.
 func restartOnlyChanges(old, next *config.Config) []string {
 	var changed []string
 	if old.Web != next.Web {

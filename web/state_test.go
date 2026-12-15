@@ -223,7 +223,7 @@ func TestRefreshWebAddressChangeNeedsRestart(t *testing.T) {
 	s.refreshState(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	assert.Equal(t, 9999, s.config.Web.Port, "the config is taken; the listener stays until a restart")
+	assert.Equal(t, 0, s.config.Web.Port, "startup value kept until a restart")
 }
 
 func TestUIChangeReloadFailsAfterConflict(t *testing.T) {
@@ -407,7 +407,7 @@ func TestRestartOnlyChanges(t *testing.T) {
 	}
 }
 
-func TestRefreshLogsRestartOnlyChangesOnce(t *testing.T) {
+func TestRefreshLogsRestartOnlyChanges(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	fake := objstoretest.New(t)
@@ -423,7 +423,9 @@ func TestRefreshLogsRestartOnlyChangesOnce(t *testing.T) {
 	otherInstance(t, fake, func(c *config.Config) { c.Monitoring.Interval = 15 })
 	s.refreshState(ctx)
 
-	assert.Equal(t, 1, strings.Count(buf.String(), "restart lmon"), buf.String())
+	// The node keeps its startup values, so each refresh that applies a
+	// change still sees the difference and says so once.
+	assert.Equal(t, 2, strings.Count(buf.String(), "restart lmon"), buf.String())
 	assert.Contains(t, buf.String(), "config: aggregator settings changed in the state store; restart lmon to use them")
 }
 
@@ -535,4 +537,30 @@ func TestRefreshRebuildsOnlyChangedMonitors(t *testing.T) {
 	s.refreshState(ctx)
 	assert.Contains(t, buf.String(), "Added docker_app")
 	assert.True(t, dockerMock.CloseCalled, "replaced Docker monitor closed")
+}
+
+func TestRefreshKeepsStartupOnlySettings(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+	before := s.runningConfig()
+	require.False(t, before.Kubernetes.Enabled)
+
+	otherInstance(t, fake, func(c *config.Config) {
+		c.Kubernetes.Enabled = true
+		c.Monitoring.K8sNodes["nodes"] = config.K8sNodesConfig{}
+		c.Aggregator.ScrapeInterval = 99
+		c.Database.RetentionDays = 1
+		c.Monitoring.Interval = 15
+	})
+	s.refreshState(ctx)
+
+	after := s.runningConfig()
+	assert.Equal(t, before.Web, after.Web)
+	assert.Equal(t, before.Kubernetes, after.Kubernetes)
+	assert.Equal(t, before.Aggregator, after.Aggregator)
+	assert.Equal(t, before.Database, after.Database)
+	assert.Nil(t, s.monitor.Get("k8snodes_nodes"), "no k8s monitor on a node started without k8s")
+	assert.Equal(t, 15, after.Monitoring.Interval, "the rest of the change is applied")
 }
