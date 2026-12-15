@@ -12,6 +12,7 @@ import (
 	"html/template"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -25,6 +26,7 @@ import (
 	"time"
 
 	"lmon/aggregator"
+	"lmon/auth"
 	"lmon/config"
 	"lmon/db"
 	"lmon/monitors"
@@ -128,6 +130,7 @@ type Server struct {
 	mapper          mapper.Mapper      // Mapper for creating monitor implementations from config.
 	listener        net.Listener       // Network listener for incoming connections.
 	store           db.Store           // Optional database store for metrics persistence.
+	auth            *auth.Store        // Optional user store; nil means logins are off.
 	writer          *db.BufferedWriter // Optional buffered writer for async DB writes.
 	snapshotStarted bool               // Guards against multiple startSnapshotWriter calls.
 	wg              sync.WaitGroup     // Tracks background goroutines for clean shutdown.
@@ -193,7 +196,7 @@ func NewServerWithContext(ctx context.Context, cfg *config.Config, loader *confi
 	return server, nil
 }
 
-func LoggingHandler(router *http.ServeMux) http.Handler {
+func LoggingHandler(router http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		// Log the request
@@ -388,6 +391,12 @@ func (s *Server) setupRoutes(ctx context.Context) {
 
 	// History page (template-rendered)
 	s.router.HandleFunc("GET /history", s.handleHistoryPage)
+
+	// User management (admin only; 404 while logins are off)
+	s.router.HandleFunc("GET /api/users", s.handleListUsers)
+	s.router.HandleFunc("POST /api/users/{email}", s.handleCreateUser)
+	s.router.HandleFunc("PUT /api/users/{email}", s.handleUpdateUser)
+	s.router.HandleFunc("DELETE /api/users/{email}", s.handleDeleteUser)
 }
 
 // getResultArrow returns a unicode arrow indicating the trend of a monitor's status change.
@@ -616,6 +625,7 @@ func (s *Server) handleTemplate() func(w http.ResponseWriter, r *http.Request) {
 			"Config":              redactedConfig(s.config),
 			"IconChoices":         defaultIconList(), // health
 		}
+		maps.Copy(data, s.pageAuthData(r))
 
 		// Execute the template
 		t := templ.Lookup(page)
