@@ -305,13 +305,23 @@ config and the users in an S3-compatible store (for example Cloudflare R2), set:
   the local config file and creates an empty users list. An instance without
   a local config file runs on defaults and does not create the object; its
   first saved change does. Later starts ignore the local config file.
-- Several instances can share one prefix. Each one applies the other's changes
-  within `LMON_STATE_REFRESH`. Monitors removed from the config are removed.
-  Changed web, Kubernetes, aggregator or database settings need a restart;
-  lmon logs when it sees one.
+- Every instance that shares a prefix runs the same config: the same role and
+  the same monitors, for example replicas of one aggregator. Node agents, or
+  lmon on different hosts, need their own prefix (or no store). Values from
+  `LMON_*` environment variables, other than the webhook and database URLs,
+  are written to the shared object like any other setting.
+- Each instance applies the others' changes within `LMON_STATE_REFRESH`. Only
+  monitors whose config changed are rebuilt; removed monitors are removed.
+  Web, Kubernetes, aggregator and database settings keep the values the
+  instance started with; lmon logs that a restart is needed when they change.
 - Writes are conditional on the object's ETag. If another instance saved
   first, lmon reloads, applies the change again and saves once more. If that
-  also fails, the API returns 409. A change that can't be saved is undone.
+  also fails, the API returns 409. A change that can't be applied or saved is
+  undone. If the stored config can't be read or applied, a refresh logs it and
+  tries again; the next change in the UI replaces it with that instance's
+  config.
+- If the config object is deleted while lmon runs, lmon keeps its running
+  config and the next change recreates the object.
 - If the store can't be read at start, lmon runs on the local config file and
   only `LMON_ADMIN_EMAIL` can sign in. Changes return 503 until a refresh
   reads the store.

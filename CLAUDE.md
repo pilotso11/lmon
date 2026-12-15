@@ -120,7 +120,9 @@ This repository supports MCP (Model Context Protocol) integrations for enhanced 
    - **objstoretest/** - fake S3 server (`httptest`) with ETags, conditional PUTs, `Fail` and `ConflictNext`; use it in tests of every package
    - `web.Server.StartStateRefresh` reloads users and applies a changed config; UI config changes go through `Server.change`, which retries once after `ErrConflict` and undoes a change it could not save
    - Never call the store while holding `Server.mu`: changes and refreshes serialise on `Server.changeMu`, apply in memory under `mu`, and save or reload without it
-   - A config is applied all at once (`setConfigLocked` builds every monitor before adding any); `monitors.Service.Add` closes the monitor it replaces
+   - A config is applied all at once (`setConfigLocked` builds every changed monitor before adding any) and only monitors whose config changed are rebuilt; `monitors.Service.Add` closes the monitor it replaces
+   - Web, Kubernetes, aggregator and database settings keep their startup values when a stored config is applied
+   - Every instance sharing a prefix must run the same role and monitors
 
 ### Key Design Patterns
 
