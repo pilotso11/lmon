@@ -30,6 +30,7 @@ type Server struct {
 	mu        sync.Mutex
 	objects   map[string][]byte // by "bucket/prefix/key"
 	fail      int
+	failOnly  string // method that fails; "" means all
 	conflicts int
 	delay     time.Duration
 	requests  int
@@ -52,10 +53,13 @@ func (s *Server) Client() *objstore.Client {
 }
 
 // Fail makes every request return code. 0 turns failing off.
-func (s *Server) Fail(code int) {
+func (s *Server) Fail(code int) { s.FailMethod("", code) }
+
+// FailMethod makes requests with method ("" for any) return code.
+func (s *Server) FailMethod(method string, code int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.fail = code
+	s.fail, s.failOnly = code, method
 }
 
 // Delay makes every request wait d before it is handled, like a slow store.
@@ -122,7 +126,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.fail != 0 {
+	if s.fail != 0 && (s.failOnly == "" || s.failOnly == r.Method) {
 		writeError(w, s.fail, "InternalError")
 		return
 	}

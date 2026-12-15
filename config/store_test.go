@@ -352,3 +352,29 @@ func TestStore_DeletedWhileRunningIsNotReseeded(t *testing.T) {
 	require.True(t, ok)
 	assert.Contains(t, string(stored), "interval: 14")
 }
+
+func TestStore_ReloadReportsUnusableStoredConfig(t *testing.T) {
+	fake := objstoretest.New(t)
+	l := storeLoader(t, fake, seedYAML)
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	bad := []byte("monitoring: [\n")
+	fake.SetObject("config.yaml", bad)
+
+	_, err = l.Reload(t.Context())
+	var unusable *BadStoredError
+	require.ErrorAs(t, err, &unusable)
+	assert.Equal(t, objstoretest.ETag(bad), unusable.Version)
+	assert.ErrorIs(t, l.Save(cfg), ErrConflict, "loader unchanged by the failed reload")
+
+	l.UseVersion(unusable.Version)
+	require.NoError(t, l.Save(cfg), "overwrites the unusable object")
+	assert.Equal(t, l.Version(), objstoretest.ETag(mustObject(t, fake)))
+}
+
+func mustObject(t *testing.T, fake *objstoretest.Server) []byte {
+	t.Helper()
+	data, ok := fake.Object("config.yaml")
+	require.True(t, ok)
+	return data
+}

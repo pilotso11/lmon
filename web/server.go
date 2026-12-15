@@ -800,7 +800,8 @@ func (e statusError) Error() string { return e.msg }
 
 // change applies a UI change to the running config and saves it. If another
 // instance saved first, it reloads the stored config, applies the change once
-// more and saves again. If the change can't be applied or saved, the running
+// more and saves again; a stored config that can't be used is replaced by
+// this node's config with the change. If the change can't be applied or saved, the running
 // config goes back to what was last loaded or saved. failCode is the status for an error
 // from apply, unless it is a statusError. apply runs under s.mu; the store is
 // only called without s.mu, so dashboards and webhooks never wait for it.
@@ -821,8 +822,19 @@ func (s *Server) change(ctx context.Context, w http.ResponseWriter, failCode int
 	err = s.loader.Save(cfg)
 	if errors.Is(err, config.ErrConflict) {
 		log.Printf("change: the stored config changed; reloading and applying the change again")
-		if err = s.reloadConfig(ctx); err == nil {
+		err = s.reloadConfig(ctx)
+		var bad *config.BadStoredError
+		switch {
+		case errors.As(err, &bad):
+			// Refusing every change until someone fixes the store by hand
+			// would leave the UI stuck, so replace it with what runs here.
+			log.Printf("config: the stored config can't be used (%v); replacing it with this node's config and the change", bad.Err)
+			s.loader.UseVersion(bad.Version)
+			err = nil
+		case err == nil:
 			base = s.runningConfig()
+		}
+		if err == nil {
 			if cfg, err = s.applyChange(apply); err != nil {
 				s.revert(ctx, base)
 				writeApplyError(w, failCode, err)
@@ -1537,8 +1549,9 @@ func (s *Server) reloadConfig(ctx context.Context) error {
 	err = s.replaceConfigLocked(ctx, cfg)
 	s.mu.Unlock()
 	if err != nil {
+		version := s.loader.Version()
 		s.loader.Restore(snap)
-		return fmt.Errorf("can't apply the stored config: %w", err)
+		return &config.BadStoredError{Version: version, Err: fmt.Errorf("can't apply the stored config: %w", err)}
 	}
 	return nil
 }

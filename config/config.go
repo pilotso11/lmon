@@ -421,12 +421,12 @@ func (l *Loader) Reload(ctx context.Context) (*Config, error) {
 	l.init()
 	if err := l.v.ReadConfig(bytes.NewReader(data)); err != nil {
 		l.v = old
-		return nil, fmt.Errorf("error reading stored config: %w", err)
+		return nil, &BadStoredError{Version: version, Err: fmt.Errorf("error reading stored config: %w", err)}
 	}
 	cfg, err := l.decode()
 	if err != nil {
 		l.v = old
-		return nil, err
+		return nil, &BadStoredError{Version: version, Err: err}
 	}
 	l.setState(data, version, true)
 	return cfg, nil
@@ -530,6 +530,31 @@ func (l *Loader) Ready() error {
 		return ErrNotLoaded
 	}
 	return nil
+}
+
+// BadStoredError means the stored config was read but can't be used.
+// Version is its ETag, so a caller can replace it with UseVersion and Save.
+type BadStoredError struct {
+	Version string
+	Err     error
+}
+
+func (e *BadStoredError) Error() string { return e.Err.Error() }
+func (e *BadStoredError) Unwrap() error { return e.Err }
+
+// Version returns the version of the stored config the loader last read or wrote.
+func (l *Loader) Version() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.version
+}
+
+// UseVersion makes the next Save replace the stored config at version, which
+// came from a BadStoredError.
+func (l *Loader) UseVersion(version string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.version = version
 }
 
 // State is what a loader knows about the stored config.

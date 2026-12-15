@@ -234,9 +234,12 @@ func TestUIChangeReloadFailsAfterConflict(t *testing.T) {
 	s.Start(ctx)
 
 	fake.ConflictNext(1)
-	fake.SetObject("config.yaml", []byte("monitoring: [\n"))
+	fake.FailMethod(http.MethodGet, http.StatusServiceUnavailable) // the reload can't read the store
 	res, _ := PostTestRequest(ctx, t, s, "/api/config/interval", map[string]int{"Interval": 30})
 	assert.Equal(t, http.StatusInternalServerError, res.StatusCode)
+	fake.Fail(0)
+	cfg := s.runningConfig()
+	assert.Equal(t, 60, cfg.Monitoring.Interval, "change undone")
 }
 
 func TestRefreshRejectedConfigLeavesNodeUnchanged(t *testing.T) {
@@ -597,5 +600,45 @@ func TestStoredConfigDeletedWhileRunning(t *testing.T) {
 	stored, _ = fake.Object("config.yaml")
 	for _, want := range []string{"/mine\n", "/mine2", "/mine3", "path: /\n"} {
 		assert.Contains(t, string(stored), want)
+	}
+}
+
+func TestUIChangeReplacesUnusableStoredConfig(t *testing.T) {
+	cases := map[string]func(t *testing.T, fake *objstoretest.Server){
+		"rejected by the mapper": func(t *testing.T, fake *objstoretest.Server) {
+			otherInstance(t, fake, func(c *config.Config) {
+				c.Monitoring.Ping["bad"] = config.PingConfig{Address: "10.0.0.1"} // no amberThreshold
+			})
+		},
+		"not YAML": func(t *testing.T, fake *objstoretest.Server) {
+			fake.SetObject("config.yaml", []byte("monitoring: [\n"))
+		},
+	}
+	for name, breakStore := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			fake := objstoretest.New(t)
+			s := startStateServer(ctx, t, fake)
+			s.Start(ctx)
+			breakStore(t, fake)
+
+			s.refreshState(ctx) // keeps retrying and logging; the node is unchanged
+			require.NotNil(t, s.monitor.Get("disk_root"))
+
+			res, body := PostTestRequest(ctx, t, s, "/api/config/disk/mine", config.DiskConfig{Path: "/mine", Threshold: 75})
+			require.Equal(t, http.StatusOK, res.StatusCode, body)
+			stored, _ := fake.Object("config.yaml")
+			assert.Contains(t, string(stored), "/mine")
+			assert.Contains(t, string(stored), "path: /\n")
+			assert.NotContains(t, string(stored), "bad")
+
+			// Another instance can load what is stored now.
+			l := config.NewLoader("config.yaml", []string{t.TempDir()})
+			l.SetStore(fake.Client().Object("config.yaml"))
+			_, err := l.Load()
+			require.NoError(t, err)
+			require.NoError(t, l.Ready())
+		})
 	}
 }
