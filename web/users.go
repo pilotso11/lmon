@@ -30,6 +30,7 @@ func (s *Server) authStore() *auth.Store {
 }
 
 func (s *Server) serveWithAuth(w http.ResponseWriter, r *http.Request) {
+	setFrameHeaders(w)
 	if st := s.auth.Load(); st != nil {
 		st.handler.ServeHTTP(w, r)
 		return

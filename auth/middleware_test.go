@@ -152,3 +152,27 @@ func TestMiddleware_OriginCheck(t *testing.T) {
 	// GET needs no Origin.
 	assert.Equal(t, 200, serve(t, s, "GET", "/config", "boss@example.com", nil).Code)
 }
+
+func TestMiddleware_RepeatedIdentityHeaderIsRefused(t *testing.T) {
+	s := middlewareStore(t)
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
+	req := httptest.NewRequest("GET", "http://lmon.example.com/config", nil)
+	req.Header.Add(HeaderEmail, "boss@example.com")
+	req.Header.Add(HeaderEmail, "viewer@example.com")
+	rec := httptest.NewRecorder()
+	Middleware(s)(next).ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+}
+
+func TestMiddleware_CommaJoinedIdentityIsRefused(t *testing.T) {
+	rec := serve(t, middlewareStore(t), "GET", "/config", "viewer@example.com, boss@example.com", nil)
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+}
+
+func TestMiddleware_NoStoreExceptStatic(t *testing.T) {
+	s := middlewareStore(t)
+	for _, path := range []string{"/", "/config", "/api/items"} {
+		assert.Equal(t, "no-store", serve(t, s, "GET", path, "boss@example.com", nil).Header().Get("Cache-Control"), path)
+	}
+	assert.Empty(t, serve(t, s, "GET", "/static/js/utils.js", "boss@example.com", nil).Header().Get("Cache-Control"))
+}

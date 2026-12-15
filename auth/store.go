@@ -56,10 +56,11 @@ type Store struct {
 // NormalizeEmail trims and lower-cases an email so lookups ignore case.
 func NormalizeEmail(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 
-// validEmail accepts a bare address only (no display name).
+// validEmail accepts a bare address only (no display name). Commas are refused
+// because the middleware refuses them in the identity header.
 func validEmail(email string) bool {
 	addr, err := mail.ParseAddress(email)
-	return err == nil && addr.Address == email
+	return err == nil && addr.Address == email && !strings.Contains(email, ",")
 }
 
 // NewStore loads the users file at path. A missing file means no users. A file
@@ -85,6 +86,9 @@ func NewStore(path, adminEmail string) (*Store, error) {
 		return nil, fmt.Errorf("read users file: %w", err)
 	}
 	if len(strings.TrimSpace(string(data))) == 0 {
+		if err := s.saveLocked(); err != nil {
+			return nil, err
+		}
 		return s, nil
 	}
 	var f usersFile

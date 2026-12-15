@@ -83,6 +83,7 @@ func TestStore_Validation(t *testing.T) {
 	s, _ := newTestStore(t)
 	assert.ErrorIs(t, s.Create("nope", RoleView), ErrInvalidEmail)
 	assert.ErrorIs(t, s.Create("Name <a@example.com>", RoleView), ErrInvalidEmail)
+	assert.ErrorIs(t, s.Create(`"ops,team"@example.com`, RoleView), ErrInvalidEmail)
 	assert.ErrorIs(t, s.Create("a@example.com", Role("owner")), ErrInvalidRole)
 	assert.ErrorIs(t, s.Create(admin, RoleView), ErrProtected)
 	assert.ErrorIs(t, s.Update(admin, RoleView), ErrProtected)

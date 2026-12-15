@@ -158,3 +158,16 @@ func TestNav_UnchangedWhenLoginsOff(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), `href="/config"`)
 	assert.NotContains(t, rec.Body.String(), `id="users-card"`)
 }
+
+func TestFramingRefused(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	rec := do(t, s, "GET", "/config", "", nil) // logins off
+	assert.Equal(t, "DENY", rec.Header().Get("X-Frame-Options"))
+	assert.Equal(t, "frame-ancestors 'none'", rec.Header().Get("Content-Security-Policy"))
+
+	s2, _ := authServer(t)
+	rec = do(t, s2, "GET", "/config", testAdmin, nil)
+	assert.Equal(t, "DENY", rec.Header().Get("X-Frame-Options"))
+}

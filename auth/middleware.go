@@ -71,7 +71,19 @@ func Middleware(store *Store) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			email := NormalizeEmail(r.Header.Get(HeaderEmail))
+			// Pages and API responses carry the signed-in email and admin-only
+			// data, so shared caches must not keep them. Static assets are the
+			// same for everyone and stay cacheable.
+			if !strings.HasPrefix(r.URL.Path, "/static/") && r.URL.Path != "/favicon.ico" {
+				w.Header().Set("Cache-Control", "no-store")
+			}
+
+			// Exactly one value, with no comma: a proxy that appends rather than
+			// replaces would otherwise let a client-sent value win.
+			email := ""
+			if vals := r.Header.Values(HeaderEmail); len(vals) == 1 && !strings.Contains(vals[0], ",") {
+				email = NormalizeEmail(vals[0])
+			}
 			if email == "" {
 				deny(w, r, http.StatusUnauthorized, "Not signed in.")
 				return

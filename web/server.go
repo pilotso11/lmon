@@ -197,6 +197,13 @@ func NewServerWithContext(ctx context.Context, cfg *config.Config, loader *confi
 	return server, nil
 }
 
+// setFrameHeaders stops other sites framing lmon. The UI can delete monitors
+// and restart containers, so it must not be clickjacked, logins or not.
+func setFrameHeaders(w http.ResponseWriter) {
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+}
+
 func LoggingHandler(router http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()

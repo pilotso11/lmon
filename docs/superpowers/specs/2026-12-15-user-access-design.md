@@ -91,9 +91,9 @@ JSON, so it needs only the standard library:
   - `POST /api/users/{email}` with `{"role":"view"}`: create.
   - `PUT /api/users/{email}` with `{"role":"admin"}`: change the role.
   - `DELETE /api/users/{email}`: delete.
-  - Errors map to 400 (invalid input), 403 (protected), 410 (not found) and
-    409 (exists). Not 404, because `LoggingHandler` turns every 404 into a
-    redirect to the HTML 404 page.
+  - Errors map to 400 (invalid input), 403 (protected), 404 (not found) and
+    409 (exists). `LoggingHandler` passes 404s on `/api/` paths through
+    instead of redirecting them to the HTML 404 page.
 - Settings page: a new Users card (`config-users.html`) in the existing
   Bootstrap card style. It shows a table of email and role, the env-var admin
   as a locked row, a role dropdown and Delete button for each user, and an add
