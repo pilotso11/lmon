@@ -24,9 +24,16 @@
                 <li class="nav-item" role="none">
                     <a class="nav-link{{ if eq .ActivePage "mobile" }} active{{ end }}" href="/mobile" role="menuitem" aria-current="{{ if eq .ActivePage "mobile" }}page{{ end }}">Mobile View</a>
                 </li>
+                {{ if .IsAdmin }}
                 <li class="nav-item" role="none">
                     <a class="nav-link{{ if eq .ActivePage "config" }} active{{ end }}" href="/config" role="menuitem" aria-current="{{ if eq .ActivePage "config" }}page{{ end }}">Configuration</a>
                 </li>
+                {{ end }}
+                {{ if .User }}
+                <li class="nav-item" role="none">
+                    <span class="navbar-text ms-3" id="signed-in-user">{{ .User.Email }} ({{ .User.Role }})</span>
+                </li>
+                {{ end }}
             </ul>
         </div>
     </div>

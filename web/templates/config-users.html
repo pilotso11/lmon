@@ -1,0 +1,26 @@
+{{ define "config-users" }}
+<div class="card-header">Users</div>
+<div class="card-body">
+    <table class="table table-sm align-middle" id="users-table" aria-label="Users">
+        <thead>
+            <tr><th>Email</th><th>Role</th><th></th></tr>
+        </thead>
+        <tbody>
+            <tr data-email="{{ .AdminEmail }}">
+                <td>{{ .AdminEmail }}</td>
+                <td>admin</td>
+                <td><span class="badge bg-secondary" title="Set by LMON_ADMIN_EMAIL">locked</span></td>
+            </tr>
+            <!-- users.js fills in the rest -->
+        </tbody>
+    </table>
+    <form id="add-user-form" class="d-flex gap-2" aria-label="Add user">
+        <input type="email" class="form-control" id="user-email" placeholder="email@example.com" required />
+        <select class="form-select" id="user-role" style="width: 8rem">
+            <option value="view" selected>view</option>
+            <option value="admin">admin</option>
+        </select>
+        <button class="btn btn-primary" type="submit">Add</button>
+    </form>
+</div>
+{{ end }}

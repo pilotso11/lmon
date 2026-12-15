@@ -36,6 +36,15 @@
                     </div>
                 </div>
             </div>
+
+            {{ if .AuthEnabled }}
+            <div class="row mt-4">
+                <div class="col-md-6">
+                    <div class="card" id="users-card">{{ template "config-users" . }}</div>
+                </div>
+            </div>
+            <script type="module" src="/static/js/users.js"></script>
+            {{ end }}
         </div>
 
         <!-- Success/Error Toast -->
