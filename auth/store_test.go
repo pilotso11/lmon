@@ -98,6 +98,14 @@ func TestStore_LookupUnknown(t *testing.T) {
 	assert.False(t, ok)
 }
 
+func TestNewStore_UnwritablePathFailsAtStartup(t *testing.T) {
+	// A regular file where the directory should be: lmon can't create users.json.
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	require.NoError(t, os.WriteFile(blocker, nil, 0o600))
+	_, err := NewStore(filepath.Join(blocker, "users.json"), admin)
+	assert.Error(t, err)
+}
+
 func TestStore_CreatesMissingDirectory(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sub", "users.json")
 	s, err := NewStore(path, admin)

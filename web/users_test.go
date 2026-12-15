@@ -86,7 +86,7 @@ func TestUsersAPI_Errors(t *testing.T) {
 		{"bad role", "POST", "/api/users/a@example.com", map[string]string{"role": "owner"}, 400},
 		{"bad json", "POST", "/api/users/a@example.com", "not an object", 400},
 		{"exists", "POST", "/api/users/viewer@example.com", map[string]string{"role": "view"}, 409},
-		{"not found", "PUT", "/api/users/ghost@example.com", map[string]string{"role": "view"}, 410},
+		{"not found", "PUT", "/api/users/ghost@example.com", map[string]string{"role": "view"}, 404},
 		{"protected", "DELETE", "/api/users/" + testAdmin, nil, 403},
 	}
 	for _, c := range cases {
@@ -108,9 +108,28 @@ func TestUsersAPI_NotFoundWhenLoginsOff(t *testing.T) {
 	defer cancel()
 	s, _ := StartTestServer(ctx, t, "")
 	rec := do(t, s, "GET", "/api/users", "", nil)
-	// LoggingHandler turns 404 into a redirect to the 404 page.
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"message"`)
+}
+
+func TestNotFound_PagesRedirectButAPIsDont(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+
+	rec := do(t, s, "GET", "/no-such-page", "", nil)
 	assert.Equal(t, http.StatusFound, rec.Code)
 	assert.Equal(t, "/static/404.html", rec.Header().Get("Location"))
+
+	rec = do(t, s, "GET", "/api/no-such-thing", "", nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+func TestRestartButtonsHiddenForViewers(t *testing.T) {
+	s, _ := authServer(t)
+	const rule = ".restart-docker-btn"
+	assert.Contains(t, do(t, s, "GET", "/", "viewer@example.com", nil).Body.String(), rule)
+	assert.NotContains(t, do(t, s, "GET", "/", testAdmin, nil).Body.String(), rule)
 }
 
 func TestNav_HidesConfigurationForViewers(t *testing.T) {

@@ -23,7 +23,6 @@ const (
 	RoleAdmin Role = "admin"
 )
 
-// Valid reports whether r is a known role.
 func (r Role) Valid() bool { return r == RoleView || r == RoleAdmin }
 
 // User is one entry in the users file.
@@ -74,6 +73,11 @@ func NewStore(path, adminEmail string) (*Store, error) {
 
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
+		// Write the empty file now, so a path lmon can't write fails at
+		// startup rather than on the first change in the UI.
+		if err := s.saveLocked(); err != nil {
+			return nil, err
+		}
 		return s, nil
 	}
 	if err != nil {
@@ -101,7 +105,6 @@ func NewStore(path, adminEmail string) (*Store, error) {
 	return s, nil
 }
 
-// AdminEmail returns the env-var admin, normalized.
 func (s *Store) AdminEmail() string { return s.admin }
 
 // List returns the users from the file, sorted by email. It does not include
@@ -132,7 +135,6 @@ func (s *Store) Lookup(email string) (Role, bool) {
 	return role, ok
 }
 
-// Create adds a user.
 func (s *Store) Create(email string, role Role) error {
 	return s.change(email, role, func(exists bool) error {
 		if exists {
@@ -142,7 +144,6 @@ func (s *Store) Create(email string, role Role) error {
 	})
 }
 
-// Update changes an existing user's role.
 func (s *Store) Update(email string, role Role) error {
 	return s.change(email, role, func(exists bool) error {
 		if !exists {
@@ -152,7 +153,6 @@ func (s *Store) Update(email string, role Role) error {
 	})
 }
 
-// Delete removes a user.
 func (s *Store) Delete(email string) error {
 	email = NormalizeEmail(email)
 	if email == s.admin {

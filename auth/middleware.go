@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -108,15 +109,41 @@ func sameOrigin(r *http.Request) bool {
 	if err != nil || u.Host == "" {
 		return false
 	}
-	return strings.EqualFold(u.Host, r.Host)
+	return strings.EqualFold(hostPort(u.Host, u.Scheme), hostPort(r.Host, requestScheme(r)))
+}
+
+// hostPort drops the scheme's default port, so "lmon:443" over https equals "lmon".
+func hostPort(host, scheme string) string {
+	if h, port, err := net.SplitHostPort(host); err == nil &&
+		((scheme == "https" && port == "443") || (scheme == "http" && port == "80")) {
+		return h
+	}
+	return host
+}
+
+// requestScheme is the scheme the browser used. Behind Traefik the request to
+// lmon is plain http, so trust X-Forwarded-Proto when it is set.
+func requestScheme(r *http.Request) string {
+	if p := r.Header.Get("X-Forwarded-Proto"); p != "" {
+		return p
+	}
+	if r.TLS != nil {
+		return "https"
+	}
+	return "http"
+}
+
+// WriteJSONError writes {"message": msg}, the shape the UI's fetchJson reads.
+func WriteJSONError(w http.ResponseWriter, code int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]string{"message": msg})
 }
 
 // deny writes JSON for API calls and a small HTML page for browsers.
 func deny(w http.ResponseWriter, r *http.Request, code int, msg string) {
 	if strings.HasPrefix(r.URL.Path, "/api/") {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(code)
-		_ = json.NewEncoder(w).Encode(map[string]string{"message": msg})
+		WriteJSONError(w, code, msg)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

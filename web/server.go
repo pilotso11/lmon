@@ -94,10 +94,12 @@ func defaultIconList() []IconItem {
 type customResponseWriter struct {
 	writer http.ResponseWriter // Pointer to the HTTP response writer for writing responses.
 	code   int
+	// api passes 404s through: JSON clients can't read the HTML 404 page.
+	api bool
 }
 
 func (w *customResponseWriter) Write(data []byte) (int, error) {
-	if w.code != http.StatusNotFound {
+	if w.code != http.StatusNotFound || w.api {
 		return w.writer.Write(data)
 	}
 	// fake it if we're returning an error
@@ -106,7 +108,7 @@ func (w *customResponseWriter) Write(data []byte) (int, error) {
 
 func (w *customResponseWriter) WriteHeader(status int) {
 	w.code = status
-	if w.code != http.StatusNotFound {
+	if w.code != http.StatusNotFound || w.api {
 		w.writer.WriteHeader(status)
 		return
 	}
@@ -119,21 +121,21 @@ func (w *customResponseWriter) Header() http.Header {
 // Server encapsulates the HTTP server, configuration, and monitoring services.
 // It manages the lifecycle of the web server, routes, and provides thread-safe access to configuration.
 type Server struct {
-	mu              sync.Mutex         // Mutex to protect concurrent access to config.
-	config          *config.Config     // Application configuration.
-	loader          *config.Loader     // Configuration loader for persisting config changes.
-	monitor         *monitors.Service  // Monitoring service for system and custom checks.
-	httpServer      *http.Server       // Underlying HTTP server instance.
-	ctx             context.Context    // Context for server lifecycle and cancellation.
-	router          *http.ServeMux     // HTTP request router.
-	ServerUrl       string             // URL where the server is accessible.
-	mapper          mapper.Mapper      // Mapper for creating monitor implementations from config.
-	listener        net.Listener       // Network listener for incoming connections.
-	store           db.Store           // Optional database store for metrics persistence.
-	auth            *auth.Store        // Optional user store; nil means logins are off.
-	writer          *db.BufferedWriter // Optional buffered writer for async DB writes.
-	snapshotStarted bool               // Guards against multiple startSnapshotWriter calls.
-	wg              sync.WaitGroup     // Tracks background goroutines for clean shutdown.
+	mu              sync.Mutex                 // Mutex to protect concurrent access to config.
+	config          *config.Config             // Application configuration.
+	loader          *config.Loader             // Configuration loader for persisting config changes.
+	monitor         *monitors.Service          // Monitoring service for system and custom checks.
+	httpServer      *http.Server               // Underlying HTTP server instance.
+	ctx             context.Context            // Context for server lifecycle and cancellation.
+	router          *http.ServeMux             // HTTP request router.
+	ServerUrl       string                     // URL where the server is accessible.
+	mapper          mapper.Mapper              // Mapper for creating monitor implementations from config.
+	listener        net.Listener               // Network listener for incoming connections.
+	store           db.Store                   // Optional database store for metrics persistence.
+	auth            atomic.Pointer[auth.Store] // Optional user store; nil means logins are off.
+	writer          *db.BufferedWriter         // Optional buffered writer for async DB writes.
+	snapshotStarted bool                       // Guards against multiple startSnapshotWriter calls.
+	wg              sync.WaitGroup             // Tracks background goroutines for clean shutdown.
 	// dashboard serves "/" and "/index.html". It is swapped for the aggregator
 	// view after routes are registered, while requests may be in flight.
 	dashboard atomic.Pointer[http.HandlerFunc]
@@ -168,7 +170,7 @@ func NewServerWithContext(ctx context.Context, cfg *config.Config, loader *confi
 
 	server.httpServer = &http.Server{
 		Addr:              ln.Addr().String(),
-		Handler:           LoggingHandler(router),
+		Handler:           LoggingHandler(http.HandlerFunc(server.serveWithAuth)),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
@@ -201,11 +203,11 @@ func LoggingHandler(router http.Handler) http.Handler {
 		start := time.Now()
 		// Log the request
 
-		cw := customResponseWriter{writer: w}
+		cw := customResponseWriter{writer: w, api: strings.HasPrefix(r.URL.Path, "/api/")}
 		// Call the actual handler
 		router.ServeHTTP(&cw, r)
 
-		if cw.code == http.StatusNotFound {
+		if cw.code == http.StatusNotFound && !cw.api {
 			http.Redirect(w, r, "/static/404.html", http.StatusFound)
 		}
 

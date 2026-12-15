@@ -62,10 +62,16 @@ function userRow(user) {
   return tr;
 }
 
+// Only the newest load updates the table, so overlapping loads can't
+// append the list twice.
+let loadSeq = 0;
+
 async function loadUsers() {
+  const seq = ++loadSeq;
   const tbody = document.querySelector("#users-table tbody");
   try {
     const data = await fetchJson("/api/users");
+    if (seq !== loadSeq) return;
     tbody.querySelectorAll("tr").forEach((tr) => {
       if (tr.dataset.email !== data.admin) tr.remove();
     });

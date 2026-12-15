@@ -133,6 +133,8 @@ func TestMiddleware_OriginCheck(t *testing.T) {
 		{"other subdomain", map[string]string{"Origin": "https://evil.example.com"}, 403},
 		{"other subdomain via referer", map[string]string{"Referer": "https://evil.example.com/x"}, 403},
 		{"origin null", map[string]string{"Origin": "null"}, 403},
+		{"explicit default port behind TLS proxy", map[string]string{"Origin": "https://lmon.example.com:443", "X-Forwarded-Proto": "https"}, 200},
+		{"different port", map[string]string{"Origin": "http://lmon.example.com:8443"}, 403},
 		{"no origin or referer", nil, 403},
 	}
 	for _, c := range cases {

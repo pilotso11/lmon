@@ -275,7 +275,9 @@ and set:
 | `LMON_ADMIN_EMAIL` | Turns logins on. This user is always an admin and can't be removed from the UI. |
 | `LMON_USERS_FILE` | Users file, default `/var/lib/lmon/users.json`. Put it on a writable, persistent volume. |
 
-Without `LMON_ADMIN_EMAIL`, lmon works as before: no logins.
+Without `LMON_ADMIN_EMAIL`, lmon works as before: no logins. Set it only on
+the instance you publish. Node agents scraped by an aggregator must not set it:
+`/metrics` then needs a login, and the aggregator's scrapes get 401.
 
 Users are `view` (dashboards and history) or `admin` (also configuration and
 user management). Admins manage users in the Users card on the Configuration
