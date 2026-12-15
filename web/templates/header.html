@@ -64,5 +64,9 @@
         const default_ping_icon = "{{ .default_ping_icon }}";
         const default_docker_icon = "{{ .default_docker_icon }}";
     </script>
+    {{ if not .IsAdmin }}
+    <!-- Restarts are admin-only (the server refuses them too). -->
+    <style>.restart-docker-btn, .restart-healthcheck-btn { display: none !important; }</style>
+    {{ end }}
 </head>
 {{ end }}

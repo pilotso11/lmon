@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"lmon/aggregator"
+	"lmon/auth"
 	"lmon/common"
 	"lmon/config"
 	"lmon/db"
@@ -98,6 +99,9 @@ func startNode(ctx context.Context, cfg *config.Config, l *config.Loader) {
 	if err != nil {
 		log.Fatalf("Failed to create server: %v", err)
 	}
+	if err := setupAuth(server); err != nil {
+		log.Fatalf("Failed to set up logins: %v", err)
+	}
 
 	// Wire up database if configured
 	store, writer, retention := setupDatabase(ctx, cfg)
@@ -186,6 +190,9 @@ func startAggregator(ctx context.Context, cfg *config.Config, l *config.Loader) 
 	if err != nil {
 		log.Fatalf("Failed to create server: %v", err)
 	}
+	if err := setupAuth(server); err != nil {
+		log.Fatalf("Failed to set up logins: %v", err)
+	}
 
 	// Wire up database if configured
 	store, writer, retention := setupDatabase(ctx, cfg)
@@ -232,4 +239,27 @@ func startAggregator(ctx context.Context, cfg *config.Config, l *config.Loader) 
 	}
 
 	log.Println("Aggregator shutdown complete")
+}
+
+// defaultUsersFile is where the users file lives unless LMON_USERS_FILE says otherwise.
+const defaultUsersFile = "/var/lib/lmon/users.json"
+
+// setupAuth turns on logins when LMON_ADMIN_EMAIL is set. A users file that
+// can't be read is an error, so lmon doesn't start with nobody allowed in.
+func setupAuth(server *web.Server) error {
+	admin := os.Getenv("LMON_ADMIN_EMAIL")
+	if admin == "" {
+		return nil
+	}
+	path := os.Getenv("LMON_USERS_FILE")
+	if path == "" {
+		path = defaultUsersFile
+	}
+	store, err := auth.NewStore(path, admin)
+	if err != nil {
+		return err
+	}
+	server.SetAuth(store)
+	log.Printf("Logins enforced: admin %s, users file %s", store.AdminEmail(), path)
+	return nil
 }

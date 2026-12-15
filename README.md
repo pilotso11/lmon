@@ -1,7 +1,7 @@
 # lmon - Lightweight Monitoring Service
 ![go](https://github.com/pilotso11/lmon/actions/workflows/go.yml/badge.svg)
 ![docker](https://github.com/pilotso11/lmon/actions/workflows/docker.yml/badge.svg)
-![Coverage](https://img.shields.io/badge/Coverage-89.3%25-brightgreen)
+![Coverage](https://img.shields.io/badge/Coverage-65.4%25-yellow)
 
 A lightweight, extensible monitoring service written in Go. lmon monitors system resources, disk usage, and application health, providing a modern web UI and flexible configuration. It can run standalone or deploy across a Kubernetes cluster with a centralized aggregator dashboard.
 
@@ -261,6 +261,30 @@ All config options can be set with the `LMON_` prefix. Examples:
 - `LMON_MONITORING_DISK_NAS_PATH=/mnt/nas`
 - `LMON_MONITORING_DISK_NAS_THRESHOLD=90`
 - `LMON_MONITORING_DISK_NAS_ICON=hdd-network`
+- `LMON_ADMIN_EMAIL=you@example.com` — turn on logins (see [Logins](#logins))
+- `LMON_USERS_FILE=/var/lib/lmon/users.json`
+
+### Logins
+
+lmon has no login of its own. To publish it, put it behind an SSO proxy that
+sets `X-Auth-Request-Email` (for example oauth2-proxy with Traefik forwardAuth)
+and set:
+
+| Variable | Meaning |
+|---|---|
+| `LMON_ADMIN_EMAIL` | Turns logins on. This user is always an admin and can't be removed from the UI. |
+| `LMON_USERS_FILE` | Users file, default `/var/lib/lmon/users.json`. Put it on a writable, persistent volume. |
+
+Without `LMON_ADMIN_EMAIL`, lmon works as before: no logins. Set it only on
+the instance you publish. Node agents scraped by an aggregator must not set it:
+`/metrics` then needs a login, and the aggregator's scrapes get 401.
+
+Users are `view` (dashboards and history) or `admin` (also configuration and
+user management). Admins manage users in the Users card on the Configuration
+page.
+
+lmon trusts `X-Auth-Request-Email`, so only the proxy may reach it. On
+Kubernetes, use a NetworkPolicy that allows ingress only from the proxy.
 
 ---
 
@@ -386,6 +410,8 @@ kubectl apply -f deploy/kubernetes/
 | `/api/config` | GET | Current configuration |
 | `/api/history` | GET | Historical snapshots (requires database) |
 | `/api/summary` | GET | Aggregated status counts (requires database) |
+| `/api/users` | GET | Users and the env-var admin (logins on, admin only) |
+| `/api/users/{email}` | POST, PUT, DELETE | Add, change the role of, or remove a user: `{"role":"view"}` |
 
 ![Dashboard](screenshots/dashboard.png)
 ![Configuration](screenshots/config.png)
@@ -443,6 +469,7 @@ lmon/
     k8scnpg/                 # CloudNativePG cluster monitors
     mapper/                  # Maps config to monitor instances
   aggregator/                # Node discovery and metrics scraping
+  auth/                      # Optional logins: users file and route middleware
   db/                        # Database layer (PostgreSQL, buffered writer, retention)
   web/                       # HTTP server, templates, API handlers
   webhook/                   # Webhook notification system
