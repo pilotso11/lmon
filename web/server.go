@@ -800,9 +800,10 @@ func (e statusError) Error() string { return e.msg }
 
 // change applies a UI change to the running config and saves it. If another
 // instance saved first, it reloads the stored config, applies the change once
-// more and saves again. failCode is the status for an error from apply,
-// unless it is a statusError. apply runs under s.mu; the store is only called
-// without s.mu, so dashboards and webhooks never wait for it.
+// more and saves again. If the change can't be saved, the running config goes
+// back to what was last loaded or saved. failCode is the status for an error
+// from apply, unless it is a statusError. apply runs under s.mu; the store is
+// only called without s.mu, so dashboards and webhooks never wait for it.
 func (s *Server) change(ctx context.Context, w http.ResponseWriter, failCode int, apply func() error) {
 	s.changeMu.Lock()
 	defer s.changeMu.Unlock()
@@ -810,6 +811,7 @@ func (s *Server) change(ctx context.Context, w http.ResponseWriter, failCode int
 		writeSaveError(w, err)
 		return
 	}
+	base := s.runningConfig()
 	cfg, err := s.applyChange(apply)
 	if err != nil {
 		writeApplyError(w, failCode, err)
@@ -819,6 +821,7 @@ func (s *Server) change(ctx context.Context, w http.ResponseWriter, failCode int
 	if errors.Is(err, config.ErrConflict) {
 		log.Printf("change: the stored config changed; reloading and applying the change again")
 		if err = s.reloadConfig(ctx); err == nil {
+			base = s.runningConfig()
 			if cfg, err = s.applyChange(apply); err != nil {
 				writeApplyError(w, failCode, err)
 				return
@@ -828,6 +831,7 @@ func (s *Server) change(ctx context.Context, w http.ResponseWriter, failCode int
 	}
 	if err != nil {
 		log.Printf("saveConfig: %v", err)
+		s.revert(ctx, base)
 		writeSaveError(w, err)
 		return
 	}
@@ -846,6 +850,25 @@ func (s *Server) applyChange(apply func() error) (*config.Config, error) {
 		return nil, err
 	}
 	return s.config.Clone(), nil
+}
+
+// runningConfig returns a copy of the running config, monitors included.
+func (s *Server) runningConfig() *config.Config {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cfg := s.config.Clone()
+	_ = s.monitor.Save(cfg) // never fails
+	return cfg
+}
+
+// revert makes base the running config again after a change was not saved,
+// so memory never holds a change the store does not have.
+func (s *Server) revert(ctx context.Context, base *config.Config) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.replaceConfigLocked(ctx, base); err != nil {
+		log.Printf("change: can't undo the unsaved change: %v", err)
+	}
 }
 
 func writeApplyError(w http.ResponseWriter, failCode int, err error) {

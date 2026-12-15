@@ -323,3 +323,50 @@ func TestSlowStoreDoesNotBlockReads(t *testing.T) {
 	fast("refresh")
 	<-done
 }
+
+func TestUIChangeRevertedWhenSaveFails(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+	s.Start(ctx)
+	storedBefore, _ := fake.Object("config.yaml")
+
+	fake.Fail(http.StatusInternalServerError)
+	res, _ := PostTestRequest(ctx, t, s, "/api/config/disk/mine", config.DiskConfig{Path: "/mine", Threshold: 75})
+	assert.Equal(t, http.StatusInternalServerError, res.StatusCode)
+	res, _ = DeleteTestRequest(ctx, t, s, "/api/config/disk/root")
+	assert.Equal(t, http.StatusInternalServerError, res.StatusCode)
+	res, _ = PostTestRequest(ctx, t, s, "/api/config/interval", map[string]int{"Interval": 7})
+	assert.Equal(t, http.StatusInternalServerError, res.StatusCode)
+	fake.Fail(0)
+
+	assert.Nil(t, s.monitor.Get("disk_mine"), "unsaved add reverted")
+	assert.NotNil(t, s.monitor.Get("disk_root"), "unsaved delete reverted")
+	s.mu.Lock()
+	assert.NotContains(t, s.config.Monitoring.Disk, "mine")
+	assert.Contains(t, s.config.Monitoring.Disk, "root")
+	s.mu.Unlock()
+	cfg := &config.Config{}
+	require.NoError(t, s.monitor.Save(cfg))
+	assert.Equal(t, 60, cfg.Monitoring.Interval, "unsaved interval reverted")
+	stored, _ := fake.Object("config.yaml")
+	assert.Equal(t, string(storedBefore), string(stored))
+}
+
+func TestUIChangeSecondConflictKeepsStoredConfig(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+	s.Start(ctx)
+
+	otherInstance(t, fake, func(c *config.Config) {
+		c.Monitoring.Disk["other"] = config.DiskConfig{Path: "/other", Threshold: 70}
+	})
+	fake.ConflictNext(2)
+	res, _ := PostTestRequest(ctx, t, s, "/api/config/disk/mine", config.DiskConfig{Path: "/mine", Threshold: 75})
+	assert.Equal(t, http.StatusConflict, res.StatusCode)
+	assert.Nil(t, s.monitor.Get("disk_mine"), "unsaved change reverted")
+	assert.NotNil(t, s.monitor.Get("disk_other"), "but the reloaded config stays")
+}
