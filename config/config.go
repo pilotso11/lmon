@@ -433,13 +433,23 @@ func (l *Loader) Reload(ctx context.Context) (*Config, error) {
 }
 
 // fetch gets the stored config. A missing object is seeded from the local
-// config file; if another instance seeds it first, fetch reads theirs. With
+// config file, unless the loader already loaded one (see below); if another
+// instance seeds it first, fetch reads theirs. With
 // no local file there is nothing worth sharing, so fetch returns an empty
 // config and version "": the first Save creates the object.
 func (l *Loader) fetch(ctx context.Context) ([]byte, string, error) {
 	data, version, err := l.store.Load(ctx)
 	if !errors.Is(err, objstore.ErrNotFound) {
 		return data, version, err
+	}
+	l.mu.Lock()
+	loaded, stored := l.loaded, l.stored
+	l.mu.Unlock()
+	if loaded {
+		// Deleted while running: the local file is older than what this
+		// node runs on, so keep that and let the next Save recreate it.
+		log.Printf("config: the stored config is missing; keeping the running config, the next change recreates it")
+		return stored, "", nil
 	}
 	seed, err := l.localFile()
 	if err != nil {

@@ -564,3 +564,38 @@ func TestRefreshKeepsStartupOnlySettings(t *testing.T) {
 	assert.Nil(t, s.monitor.Get("k8snodes_nodes"), "no k8s monitor on a node started without k8s")
 	assert.Equal(t, 15, after.Monitoring.Interval, "the rest of the change is applied")
 }
+
+func TestStoredConfigDeletedWhileRunning(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+	s.Start(ctx)
+
+	res, body := PostTestRequest(ctx, t, s, "/api/config/disk/mine", config.DiskConfig{Path: "/mine", Threshold: 75})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+
+	// Deleted, then a UI change before any refresh noticed.
+	fake.DeleteObject("config.yaml")
+	res, body = PostTestRequest(ctx, t, s, "/api/config/disk/mine2", config.DiskConfig{Path: "/mine2", Threshold: 75})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	stored, ok := fake.Object("config.yaml")
+	require.True(t, ok, "recreated from the running config")
+	for _, want := range []string{"/mine", "/mine2", "path: /\n"} {
+		assert.Contains(t, string(stored), want)
+	}
+
+	// Deleted, then a refresh.
+	fake.DeleteObject("config.yaml")
+	s.refreshState(ctx)
+	assert.NotNil(t, s.monitor.Get("disk_mine"), "UI-added monitors survive")
+	assert.NotNil(t, s.monitor.Get("disk_mine2"))
+	_, ok = fake.Object("config.yaml")
+	assert.False(t, ok, "not reseeded from the local file")
+	res, body = PostTestRequest(ctx, t, s, "/api/config/disk/mine3", config.DiskConfig{Path: "/mine3", Threshold: 75})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	stored, _ = fake.Object("config.yaml")
+	for _, want := range []string{"/mine\n", "/mine2", "/mine3", "path: /\n"} {
+		assert.Contains(t, string(stored), want)
+	}
+}

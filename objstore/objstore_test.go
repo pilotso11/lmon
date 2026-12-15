@@ -146,3 +146,13 @@ func TestObject_Backend(t *testing.T) {
 	assert.Equal(t, v, got)
 	assert.Equal(t, "{}", string(data))
 }
+
+func TestClient_PutIfMatchOnDeletedObjectConflicts(t *testing.T) {
+	fake := objstoretest.New(t)
+	c := fake.Client()
+	v, err := c.Put(t.Context(), "a.json", []byte("one"), "")
+	require.NoError(t, err)
+	fake.DeleteObject("a.json")
+	_, err = c.Put(t.Context(), "a.json", []byte("two"), v)
+	assert.ErrorIs(t, err, objstore.ErrConflict, "the version we hold is gone")
+}

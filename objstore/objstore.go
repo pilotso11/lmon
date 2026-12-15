@@ -110,7 +110,8 @@ func (c *Client) Get(ctx context.Context, key string) ([]byte, string, error) {
 		return nil, "", ErrNotFound
 	}
 	if resp.StatusCode/100 != 2 {
-		return nil, "", responseError(http.MethodGet, key, resp)
+		_, err := responseError(http.MethodGet, key, resp)
+		return nil, "", err
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxObjectSize+1))
 	if err != nil {
@@ -145,7 +146,11 @@ func (c *Client) Put(ctx context.Context, key string, data []byte, ifMatch strin
 	case resp.StatusCode == http.StatusPreconditionFailed, resp.StatusCode == http.StatusConflict:
 		return "", ErrConflict
 	case resp.StatusCode/100 != 2:
-		return "", responseError(http.MethodPut, key, resp)
+		code, err := responseError(http.MethodPut, key, resp)
+		if resp.StatusCode == http.StatusNotFound && code == "NoSuchKey" {
+			return "", ErrConflict // If-Match on an object someone deleted
+		}
+		return "", err
 	}
 	etag := resp.Header.Get("ETag")
 	if etag == "" {
@@ -185,17 +190,17 @@ func (c *Client) do(ctx context.Context, method, key string, body []byte, h http
 	return resp, nil
 }
 
-// responseError reports the status and S3 error code. It never includes
-// request headers, so credentials can't leak into logs.
-func responseError(method, key string, resp *http.Response) error {
+// responseError returns the S3 error code and an error with the status and
+// code. It never includes request headers, so credentials can't leak into logs.
+func responseError(method, key string, resp *http.Response) (string, error) {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	var e struct {
 		Code string `xml:"Code"`
 	}
 	if xml.Unmarshal(body, &e) != nil || e.Code == "" {
-		return fmt.Errorf("s3 %s %s: %s", method, key, resp.Status)
+		return "", fmt.Errorf("s3 %s %s: %s", method, key, resp.Status)
 	}
-	return fmt.Errorf("s3 %s %s: %s: %s", method, key, resp.Status, e.Code)
+	return e.Code, fmt.Errorf("s3 %s %s: %s: %s", method, key, resp.Status, e.Code)
 }
 
 // Object is one key in the store, used as a Backend.

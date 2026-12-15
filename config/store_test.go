@@ -323,3 +323,32 @@ func otherInstanceSave(t *testing.T, fake *objstoretest.Server, interval int) {
 	cfg.Monitoring.Interval = interval
 	require.NoError(t, l.Save(cfg))
 }
+
+func TestStore_DeletedWhileRunningIsNotReseeded(t *testing.T) {
+	fake := objstoretest.New(t)
+	l := storeLoader(t, fake, seedYAML)
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	cfg.Monitoring.Interval = 13 // a change made at runtime
+	require.NoError(t, l.Save(cfg))
+
+	fake.DeleteObject("config.yaml")
+	changed, err := l.Changed(t.Context())
+	require.NoError(t, err)
+	require.True(t, changed)
+	got, err := l.Reload(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 13, got.Monitoring.Interval, "keeps the running config, not the local file")
+	_, ok := fake.Object("config.yaml")
+	assert.False(t, ok, "not reseeded from the local file")
+
+	changed, err = l.Changed(t.Context())
+	require.NoError(t, err)
+	assert.False(t, changed, "noticed once")
+
+	got.Monitoring.Interval = 14
+	require.NoError(t, l.Save(got), "the next save recreates it")
+	stored, ok := fake.Object("config.yaml")
+	require.True(t, ok)
+	assert.Contains(t, string(stored), "interval: 14")
+}

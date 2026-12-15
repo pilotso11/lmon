@@ -95,6 +95,13 @@ func (s *Server) SetObject(key string, data []byte) {
 	s.objects[Bucket+"/"+Prefix+key] = data
 }
 
+// DeleteObject removes an object, as an operator might.
+func (s *Server) DeleteObject(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.objects, Bucket+"/"+Prefix+key)
+}
+
 func ETag(data []byte) string {
 	sum := md5.Sum(data)
 	return `"` + hex.EncodeToString(sum[:]) + `"`
