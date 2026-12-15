@@ -56,6 +56,11 @@ function userRow(user) {
     if (!confirm(`Remove ${user.email}?`)) return;
     try {
       await fetchJson(api(user.email), { method: "DELETE" });
+      if (user.email === document.getElementById("users-card-body").dataset.currentUser) {
+        // You removed yourself: you no longer have access.
+        window.location.href = "/";
+        return;
+      }
       showToast("Removed", user.email);
       await loadUsers();
     } catch (e) {
