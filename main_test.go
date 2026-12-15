@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/runtime"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
@@ -160,4 +163,36 @@ func Test_Main_AggregatorMode(t *testing.T) {
 	logOutput := logWriter.String()
 	assert.Contains(t, logOutput, "Starting aggregator mode")
 	assert.Contains(t, logOutput, "Aggregator shutdown complete")
+}
+
+func TestSetupAuth(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	t.Run("off without admin", func(t *testing.T) {
+		t.Setenv("LMON_ADMIN_EMAIL", "")
+		s, _ := web.StartTestServer(ctx, t, "")
+		require.NoError(t, setupAuth(s))
+	})
+
+	t.Run("on with admin", func(t *testing.T) {
+		t.Setenv("LMON_ADMIN_EMAIL", "admin@example.com")
+		t.Setenv("LMON_USERS_FILE", filepath.Join(t.TempDir(), "users.json"))
+		s, _ := web.StartTestServer(ctx, t, "")
+		require.NoError(t, setupAuth(s))
+		s.Start(ctx)
+		res, _ := web.GetTestRequest(ctx, t, s, "/healthz")
+		assert.Equal(t, http.StatusOK, res.StatusCode)
+		res, _ = web.GetTestRequest(ctx, t, s, "/")
+		assert.Equal(t, http.StatusUnauthorized, res.StatusCode, "no identity header")
+	})
+
+	t.Run("bad users file fails", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "users.json")
+		require.NoError(t, os.WriteFile(path, []byte("{"), 0o600))
+		t.Setenv("LMON_ADMIN_EMAIL", "admin@example.com")
+		t.Setenv("LMON_USERS_FILE", path)
+		s, _ := web.StartTestServer(ctx, t, "")
+		assert.Error(t, setupAuth(s))
+	})
 }

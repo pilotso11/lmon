@@ -108,6 +108,11 @@ This repository supports MCP (Model Context Protocol) integrations for enhanced 
    - Service (ClusterIP for the aggregator; node agents are found by pod label, not by a service)
    - ConfigMaps for node and aggregator configurations
 
+9. **auth/** - Optional logins (on when `LMON_ADMIN_EMAIL` is set):
+   - **store.go** - `Store`: view/admin users in a JSON file (`LMON_USERS_FILE`), atomic writes
+   - **middleware.go** - `Classify` routes as public/view/admin (unlisted routes are admin-only), role check, same-host Origin check on changes
+   - New routes that viewers should reach must be added to `viewPaths` in middleware.go
+
 ### Key Design Patterns
 
 - **Interface-based monitors**: All monitors implement a common `Monitor` interface

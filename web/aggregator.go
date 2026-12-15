@@ -3,6 +3,7 @@ package web
 import (
 	"html/template"
 	"log"
+	"maps"
 	"net/http"
 	"sort"
 	"time"
@@ -33,7 +34,7 @@ func (s *Server) handleAggregator(agg *aggregator.Aggregator) http.HandlerFunc {
 		}
 	}
 
-	return func(w http.ResponseWriter, _ *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
 		// Copy config values under lock, then release before I/O
 		s.mu.Lock()
 		title := s.config.Monitoring.System.Title
@@ -74,6 +75,7 @@ func (s *Server) handleAggregator(agg *aggregator.Aggregator) http.HandlerFunc {
 			"default_docker_icon": "box",
 			"UpdateAt":            time.Now().Format("2006-01-02 15:04:05Z"),
 		}
+		maps.Copy(data, s.pageAuthData(r))
 
 		t := templ.Lookup("aggregator.html")
 		if t == nil {
