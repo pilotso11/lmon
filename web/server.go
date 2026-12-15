@@ -800,8 +800,8 @@ func (e statusError) Error() string { return e.msg }
 
 // change applies a UI change to the running config and saves it. If another
 // instance saved first, it reloads the stored config, applies the change once
-// more and saves again. If the change can't be saved, the running config goes
-// back to what was last loaded or saved. failCode is the status for an error
+// more and saves again. If the change can't be applied or saved, the running
+// config goes back to what was last loaded or saved. failCode is the status for an error
 // from apply, unless it is a statusError. apply runs under s.mu; the store is
 // only called without s.mu, so dashboards and webhooks never wait for it.
 func (s *Server) change(ctx context.Context, w http.ResponseWriter, failCode int, apply func() error) {
@@ -814,6 +814,7 @@ func (s *Server) change(ctx context.Context, w http.ResponseWriter, failCode int
 	base := s.runningConfig()
 	cfg, err := s.applyChange(apply)
 	if err != nil {
+		s.revert(ctx, base) // apply may have changed some monitors before it failed
 		writeApplyError(w, failCode, err)
 		return
 	}
@@ -823,6 +824,7 @@ func (s *Server) change(ctx context.Context, w http.ResponseWriter, failCode int
 		if err = s.reloadConfig(ctx); err == nil {
 			base = s.runningConfig()
 			if cfg, err = s.applyChange(apply); err != nil {
+				s.revert(ctx, base)
 				writeApplyError(w, failCode, err)
 				return
 			}

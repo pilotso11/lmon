@@ -3,8 +3,11 @@ package web
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -422,4 +425,51 @@ func TestRefreshLogsRestartOnlyChangesOnce(t *testing.T) {
 
 	assert.Equal(t, 1, strings.Count(buf.String(), "restart lmon"), buf.String())
 	assert.Contains(t, buf.String(), "config: aggregator settings changed in the state store; restart lmon to use them")
+}
+
+func TestUIChangeRevertedWhenApplyFailsPartway(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+	s.Start(ctx)
+	before := s.runningConfig()
+
+	// CPU and title are applied before the memory block is rejected.
+	res, _ := PostTestRequest(ctx, t, s, "/api/config/system", config.SystemConfig{
+		Title:  "changed",
+		CPU:    config.SystemItem{Threshold: 50},
+		Memory: config.SystemItem{Threshold: 50, Maintenance: config.MaintenanceConfig{Cron: "bad", Duration: 1}},
+	})
+	assert.Equal(t, http.StatusBadRequest, res.StatusCode)
+	after := s.runningConfig()
+	assert.Equal(t, before.Monitoring.System, after.Monitoring.System, "title and CPU reverted")
+}
+
+func TestUIChangeRevertedWhenRetryApplyFails(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+	otherInstance(t, fake, func(c *config.Config) {
+		c.Monitoring.Disk["other"] = config.DiskConfig{Path: "/other", Threshold: 70}
+	})
+
+	calls := 0
+	rec := httptest.NewRecorder()
+	s.change(ctx, rec, http.StatusTeapot, func() error {
+		calls++
+		d, err := s.mapper.NewDisk(ctx, fmt.Sprintf("mine%d", calls), config.DiskConfig{Path: "/mine"})
+		require.NoError(t, err)
+		s.monitor.Add(ctx, d)
+		if calls == 2 {
+			return errors.New("fails on the retry")
+		}
+		return nil
+	})
+	assert.Equal(t, 2, calls)
+	assert.Equal(t, http.StatusTeapot, rec.Code)
+	assert.Nil(t, s.monitor.Get("disk_mine1"))
+	assert.Nil(t, s.monitor.Get("disk_mine2"), "partial retry reverted")
+	assert.NotNil(t, s.monitor.Get("disk_other"), "reloaded config kept")
 }
