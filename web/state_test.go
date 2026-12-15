@@ -473,3 +473,66 @@ func TestUIChangeRevertedWhenRetryApplyFails(t *testing.T) {
 	assert.Nil(t, s.monitor.Get("disk_mine2"), "partial retry reverted")
 	assert.NotNil(t, s.monitor.Get("disk_other"), "reloaded config kept")
 }
+
+// otherInstanceFrom saves s's running config, changed by change, as another
+// lmon with the same monitors would: entries are in the form monitors save.
+func otherInstanceFrom(t *testing.T, fake *objstoretest.Server, s *Server, change func(*config.Config)) {
+	t.Helper()
+	cfg := s.runningConfig()
+	change(cfg)
+	l := config.NewLoader("config.yaml", []string{t.TempDir()})
+	l.SetStore(fake.Client().Object("config.yaml"))
+	_, err := l.Load()
+	require.NoError(t, err)
+	require.NoError(t, l.Save(cfg))
+}
+
+func TestRefreshRebuildsOnlyChangedMonitors(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+
+	otherInstanceFrom(t, fake, s, func(c *config.Config) {
+		c.Monitoring.Disk["data"] = config.DiskConfig{Path: "/data", Threshold: 70, Icon: "hdd", AlertThreshold: 1}
+		c.Monitoring.Docker["app"] = config.DockerConfig{Containers: "app", Threshold: 1}
+	})
+	s.refreshState(ctx)
+	require.NotNil(t, s.monitor.Get("disk_data"))
+	require.NotNil(t, s.monitor.Get("docker_app"))
+	dockerMock := s.mapper.Impls.Docker
+	dockerMock.CloseCalled = false
+
+	var buf common.AtomicWriter
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(prev)
+
+	otherInstanceFrom(t, fake, s, func(c *config.Config) { c.Monitoring.System.Title = "new title" })
+	s.refreshState(ctx)
+	assert.NotContains(t, buf.String(), "Added ", "title-only change rebuilt a monitor")
+	assert.NotContains(t, buf.String(), "Removed ")
+	assert.False(t, dockerMock.CloseCalled, "no Docker monitor closed")
+	s.mu.Lock()
+	assert.Equal(t, "new title", s.config.Monitoring.System.Title)
+	s.mu.Unlock()
+
+	otherInstanceFrom(t, fake, s, func(c *config.Config) {
+		d := c.Monitoring.Disk["data"]
+		d.Threshold = 60
+		c.Monitoring.Disk["data"] = d
+	})
+	s.refreshState(ctx)
+	assert.Equal(t, 1, strings.Count(buf.String(), "Added "), buf.String())
+	assert.Contains(t, buf.String(), "Added disk_data")
+	assert.False(t, dockerMock.CloseCalled)
+	out := &config.Config{Monitoring: config.MonitoringConfig{}}
+	require.NoError(t, s.monitor.Save(out))
+	assert.Equal(t, 60, out.Monitoring.Disk["data"].Threshold)
+
+	// A changed allowed-containers list rebuilds the Docker monitor.
+	otherInstanceFrom(t, fake, s, func(c *config.Config) { c.Monitoring.AllowedRestartContainers = []string{"app"} })
+	s.refreshState(ctx)
+	assert.Contains(t, buf.String(), "Added docker_app")
+	assert.True(t, dockerMock.CloseCalled, "replaced Docker monitor closed")
+}
