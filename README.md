@@ -322,9 +322,12 @@ config and the users in an S3-compatible store (for example Cloudflare R2), set:
   config.
 - If the config object is deleted while lmon runs, lmon keeps its running
   config and the next change recreates the object.
-- If the store can't be read at start, lmon runs on the local config file and
-  only `LMON_ADMIN_EMAIL` can sign in. Changes return 503 until a refresh
+- If the store can't be reached at start, lmon runs on the local config file
+  and only `LMON_ADMIN_EMAIL` can sign in. Changes return 503 until a refresh
   reads the store.
+- If the store holds a config lmon can't read or apply at start, lmon runs on
+  the local config file. A refresh keeps trying the stored config, and the
+  next change in the UI replaces it.
 - A webhook or database URL that comes from `LMON_WEBHOOK_URL` or
   `LMON_DATABASE_URL` is not written to the store.
 
