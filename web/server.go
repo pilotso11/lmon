@@ -1010,44 +1010,38 @@ func (s *Server) handleUpdateWebhook(ctx context.Context) http.HandlerFunc {
 // handleDeleteMonitor processes a request to delete a monitor by type and ID.
 // Route: DELETE /api/config/{type}/{id}
 func (s *Server) handleDeleteMonitor(ctx context.Context) http.HandlerFunc {
+	groups := map[string]string{
+		"disk":       disk.Group,
+		"health":     healthcheck.Group,
+		"ping":       ping.Group,
+		"docker":     docker.Group,
+		"k8sevents":  k8sevents.Group,
+		"k8snodes":   k8snodes.Group,
+		"k8sservice": k8sservice.Group,
+		"k8scnpg":    k8scnpg.Group,
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		t := r.PathValue("type")
-		id := r.PathValue("id")
+		group, ok := groups[r.PathValue("type")]
+		if !ok {
+			log.Printf("handleDeleteMonitor invalid type: %s", r.URL.String())
+			http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+			return
+		}
+		// Only the name is needed; building a monitor could open a Docker client.
+		name := monitorName(group, r.PathValue("id"))
 		first := true
 		s.change(ctx, w, http.StatusInternalServerError, func() error {
-			var m monitors.Monitor
-			switch t {
-			case "disk":
-				m, _ = s.mapper.NewDisk(ctx, id, config.DiskConfig{})
-			case "health":
-				m, _ = s.mapper.NewHealthcheck(ctx, id, config.HealthcheckConfig{})
-			case "ping":
-				// Use a dummy config with valid amberThreshold so Name() is correct
-				m, _ = s.mapper.NewPing(ctx, id, config.PingConfig{AmberThreshold: 1})
-			case "docker":
-				// Use a dummy config so Name() is correct
-				m, _ = s.mapper.NewDocker(ctx, id, config.DockerConfig{Containers: "dummy", Threshold: 1})
-			case "k8sevents":
-				m, _ = s.mapper.NewK8sEvents(ctx, id, config.K8sEventsConfig{})
-			case "k8snodes":
-				m, _ = s.mapper.NewK8sNodes(ctx, id, config.K8sNodesConfig{})
-			case "k8sservice":
-				m, _ = s.mapper.NewK8sService(ctx, id, config.K8sServiceConfig{Threshold: 1})
-			case "k8scnpg":
-				m, _ = s.mapper.NewK8sCNPG(ctx, id, config.K8sCNPGConfig{})
-			default:
-				return statusError{http.StatusBadRequest, http.StatusText(http.StatusBadRequest)}
-			}
-			// On the retry after a reload, another instance may have deleted it already.
 			wasFirst := first
 			first = false
-			if s.monitor.Get(m.Name()) == nil {
+			m := s.monitor.Get(name)
+			if m == nil {
+				// On the retry after a reload, another instance may have deleted it already.
 				if wasFirst {
 					return statusError{http.StatusBadRequest, http.StatusText(http.StatusNotFound)}
 				}
 				return nil
 			}
-			s.closeMonitor(m.Name())
+			s.closeMonitor(name)
 			return s.monitor.Remove(m)
 		})
 	}

@@ -642,3 +642,26 @@ func TestUIChangeReplacesUnusableStoredConfig(t *testing.T) {
 		})
 	}
 }
+
+// TestDeleteBuildsNoMonitor: delete only needs the name. With no Docker
+// provider and an unusable DOCKER_HOST, building a Docker monitor fails, so
+// this passes only if delete builds nothing.
+func TestDeleteBuildsNoMonitor(t *testing.T) {
+	t.Setenv("DOCKER_HOST", "::not a docker host::")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, _ := StartTestServer(ctx, t, "")
+	s.Start(ctx)
+	d, err := s.mapper.NewDocker(ctx, "app", config.DockerConfig{Containers: "app", Threshold: 1})
+	require.NoError(t, err)
+	s.monitor.Add(ctx, d)
+	s.mu.Lock()
+	s.mapper.Impls.Docker = nil
+	s.mu.Unlock()
+	_, err = s.mapper.NewDocker(ctx, "probe", config.DockerConfig{Containers: "x", Threshold: 1})
+	require.Error(t, err, "test setup: building a Docker monitor must fail")
+
+	res, body := DeleteTestRequest(ctx, t, s, "/api/config/docker/app")
+	assert.Equal(t, http.StatusOK, res.StatusCode, body)
+	assert.Nil(t, s.monitor.Get("docker_app"))
+}
