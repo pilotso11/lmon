@@ -3,9 +3,11 @@ package web
 import (
 	"bytes"
 	"context"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"lmon/auth"
+	"lmon/common"
 	"lmon/config"
 	"lmon/monitors"
 	"lmon/monitors/mapper"
@@ -369,4 +372,54 @@ func TestUIChangeSecondConflictKeepsStoredConfig(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, res.StatusCode)
 	assert.Nil(t, s.monitor.Get("disk_mine"), "unsaved change reverted")
 	assert.NotNil(t, s.monitor.Get("disk_other"), "but the reloaded config stays")
+}
+
+func TestRestartOnlyChanges(t *testing.T) {
+	base := config.Config{
+		Web:        config.WebConfig{Host: "h", Port: 1},
+		Kubernetes: config.KubernetesConfig{Namespace: "n"},
+		Aggregator: config.AggregatorConfig{NodePort: 8080},
+		Database:   config.DatabaseConfig{RetentionDays: 7},
+	}
+	cases := []struct {
+		name   string
+		change func(*config.Config)
+		want   []string
+	}{
+		{"none", func(*config.Config) {}, nil},
+		{"monitors only", func(c *config.Config) { c.Monitoring.Interval = 5 }, nil},
+		{"web", func(c *config.Config) { c.Web.Port = 2 }, []string{"web"}},
+		{"several", func(c *config.Config) {
+			c.Kubernetes.Enabled = true
+			c.Aggregator.NodePort = 9
+			c.Database.RetentionDays = 1
+		}, []string{"kubernetes", "aggregator", "database"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			next := base
+			c.change(&next)
+			assert.Equal(t, c.want, restartOnlyChanges(&base, &next))
+		})
+	}
+}
+
+func TestRefreshLogsRestartOnlyChangesOnce(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+
+	var buf common.AtomicWriter
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(prev)
+
+	otherInstance(t, fake, func(c *config.Config) { c.Aggregator.ScrapeInterval = 99 })
+	s.refreshState(ctx)
+	otherInstance(t, fake, func(c *config.Config) { c.Monitoring.Interval = 15 })
+	s.refreshState(ctx)
+
+	assert.Equal(t, 1, strings.Count(buf.String(), "restart lmon"), buf.String())
+	assert.Contains(t, buf.String(), "config: aggregator settings changed in the state store; restart lmon to use them")
 }
