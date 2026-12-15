@@ -109,9 +109,16 @@ This repository supports MCP (Model Context Protocol) integrations for enhanced 
    - ConfigMaps for node and aggregator configurations
 
 9. **auth/** - Optional logins (on when `LMON_ADMIN_EMAIL` is set):
-   - **store.go** - `Store`: view/admin users in a JSON file (`LMON_USERS_FILE`), atomic writes
+   - **store.go** - `Store`: view/admin users in a JSON file (`LMON_USERS_FILE`, atomic writes) or in the state store (`NewObjectStore`, `Refresh`)
    - **middleware.go** - `Classify` routes as public/view/admin (unlisted routes are admin-only), role check, same-host Origin check on changes
    - New routes that viewers should reach must be added to `viewPaths` in middleware.go
+
+10. **objstore/** - Optional state store (on when `LMON_STATE_S3_URL` is set):
+   - **objstore.go** - `Client` for single objects in S3/R2 (standard library only): `Get`, conditional `Put` (`If-Match`, `If-None-Match: *`), `ErrNotFound`/`ErrConflict`/`ErrNotLoaded`
+   - **sign.go** - AWS Signature Version 4, tested against the AWS documentation example
+   - `Backend` interface (Load/Save with an ETag version): `auth.Store` and `config.Loader` write through it; the file backend is used when no store is set
+   - **objstoretest/** - fake S3 server (`httptest`) with ETags, conditional PUTs, `Fail` and `ConflictNext`; use it in tests of every package
+   - `web.Server.StartStateRefresh` reloads users and applies a changed config; UI config changes go through `Server.change`, which retries once after `ErrConflict`
 
 ### Key Design Patterns
 
@@ -120,7 +127,7 @@ This repository supports MCP (Model Context Protocol) integrations for enhanced 
 - **Concurrent-safe**: Uses `xsync.MapOf` for thread-safe monitor storage
 - **Context-aware**: Proper context propagation for graceful shutdown
 - **Mock support**: Each monitor has mock implementations for testing
-- **Configuration persistence**: Web UI changes are saved back to config files
+- **Configuration persistence**: Web UI changes are saved back to config files, or to S3/R2 when `LMON_STATE_S3_URL` is set
 - **Mode dispatch**: `LMON_MODE` env var controls startup; single binary, no build tags
 - **K8s gated at runtime**: All k8s code gated behind `kubernetes.enabled`; when false (default), no k8s client created
 - **DB always optional**: `BufferedWriter` channel ensures monitoring never blocks on DB; non-blocking startup; 503 on API when unavailable

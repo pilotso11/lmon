@@ -263,6 +263,7 @@ All config options can be set with the `LMON_` prefix. Examples:
 - `LMON_MONITORING_DISK_NAS_ICON=hdd-network`
 - `LMON_ADMIN_EMAIL=you@example.com` — turn on logins (see [Logins](#logins))
 - `LMON_USERS_FILE=/var/lib/lmon/users.json`
+- `LMON_STATE_S3_URL=https://<account>.r2.cloudflarestorage.com/<bucket>/lmon/` — keep config and users in S3 or R2 (see [State in S3/R2](#state-in-s3r2))
 
 ### Logins
 
@@ -285,6 +286,35 @@ page.
 
 lmon trusts `X-Auth-Request-Email`, so only the proxy may reach it. On
 Kubernetes, use a NetworkPolicy that allows ingress only from the proxy.
+
+### State in S3/R2
+
+By default lmon keeps its config in `config.yaml` and its users in
+`LMON_USERS_FILE`. On Kubernetes the config file is often a read-only
+ConfigMap, so changes made in the UI are lost at the next restart. To keep the
+config and the users in an S3-compatible store (for example Cloudflare R2), set:
+
+| Variable | Meaning |
+|---|---|
+| `LMON_STATE_S3_URL` | Path-style prefix: `https://<host>/<bucket>/<prefix>/`. lmon stores `<prefix>config.yaml` and `<prefix>users.json`. A missing trailing `/` is added. |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Credentials. Required when `LMON_STATE_S3_URL` is set. |
+| `AWS_REGION` | Signing region. Default `auto`, which R2 expects. |
+| `LMON_STATE_REFRESH` | How often to check for changes made by other instances, as a Go duration. Default `30s`. |
+
+- At the first start the config object does not exist. lmon creates it from
+  the local config file (or an empty config) and creates an empty users list.
+  Later starts ignore the local config file.
+- Several instances can share one prefix. Each one applies the other's changes
+  within `LMON_STATE_REFRESH`. Monitors removed from the config are removed.
+  A changed web host or port needs a restart.
+- Writes are conditional on the object's ETag. If another instance saved
+  first, lmon reloads, applies the change again and saves once more. If that
+  also fails, the API returns 409.
+- If the store can't be read at start, lmon runs on the local config file and
+  only `LMON_ADMIN_EMAIL` can sign in. Changes return 503 until a refresh
+  reads the store.
+- A webhook or database URL that comes from `LMON_WEBHOOK_URL` or
+  `LMON_DATABASE_URL` is not written to the store.
 
 ---
 
@@ -470,6 +500,7 @@ lmon/
     mapper/                  # Maps config to monitor instances
   aggregator/                # Node discovery and metrics scraping
   auth/                      # Optional logins: users file and route middleware
+  objstore/                  # S3/R2 client (SigV4, conditional PUT) for config and users
   db/                        # Database layer (PostgreSQL, buffered writer, retention)
   web/                       # HTTP server, templates, API handlers
   webhook/                   # Webhook notification system
