@@ -125,3 +125,24 @@ func TestObjectStore_BadAdmin(t *testing.T) {
 	_, err := NewObjectStore(t.Context(), objstoretest.New(t).Client().Object("users.json"), "users.json", "nope")
 	assert.ErrorIs(t, err, ErrInvalidEmail)
 }
+
+func TestObjectStore_DeletedWhileRunningKeepsUsers(t *testing.T) {
+	fake := objstoretest.New(t)
+	s := newObjectStore(t, fake)
+	require.NoError(t, s.Create("a@example.com", RoleView))
+
+	fake.DeleteObject("users.json")
+	require.NoError(t, s.Refresh(t.Context()))
+	_, ok := s.Lookup("a@example.com")
+	assert.True(t, ok, "users kept in memory")
+	stored, ok := fake.Object("users.json")
+	require.True(t, ok, "object recreated from memory")
+	assert.Contains(t, string(stored), "a@example.com")
+
+	// Deleted, then a change before any refresh noticed.
+	fake.DeleteObject("users.json")
+	require.NoError(t, s.Create("b@example.com", RoleAdmin))
+	want := []User{{Email: "a@example.com", Role: RoleView}, {Email: "b@example.com", Role: RoleAdmin}}
+	assert.Equal(t, want, s.List())
+	assert.Equal(t, want, newObjectStore(t, fake).List())
+}
