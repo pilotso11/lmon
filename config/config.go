@@ -415,7 +415,9 @@ func (l *Loader) Reload(ctx context.Context) (*Config, error) {
 }
 
 // fetch gets the stored config. A missing object is seeded from the local
-// config file; if another instance seeds it first, fetch reads theirs.
+// config file; if another instance seeds it first, fetch reads theirs. With
+// no local file there is nothing worth sharing, so fetch returns an empty
+// config and version "": the first Save creates the object.
 func (l *Loader) fetch(ctx context.Context) ([]byte, string, error) {
 	data, version, err := l.store.Load(ctx)
 	if !errors.Is(err, objstore.ErrNotFound) {
@@ -424,6 +426,9 @@ func (l *Loader) fetch(ctx context.Context) ([]byte, string, error) {
 	seed, err := l.localFile()
 	if err != nil {
 		return nil, "", err
+	}
+	if seed == nil {
+		return []byte{}, "", nil
 	}
 	version, err = l.store.Save(ctx, seed, "")
 	if errors.Is(err, objstore.ErrConflict) {
@@ -436,18 +441,22 @@ func (l *Loader) fetch(ctx context.Context) ([]byte, string, error) {
 	return seed, version, nil
 }
 
-// localFile returns the local config file, or nothing when there is none. A
-// file viper can't parse is an error, so it never seeds the store.
+// localFile returns the local config file, or nil when there is none. A file
+// viper can't parse is an error, so it never seeds the store.
 func (l *Loader) localFile() ([]byte, error) {
 	v := l.fileViper()
 	if err := v.ReadInConfig(); err != nil {
 		var notFound viper.ConfigFileNotFoundError
 		if errors.As(err, &notFound) {
-			return []byte{}, nil
+			return nil, nil
 		}
 		return nil, fmt.Errorf("error reading config file: %w", err)
 	}
-	return os.ReadFile(v.ConfigFileUsed())
+	data, err := os.ReadFile(v.ConfigFileUsed())
+	if data == nil && err == nil {
+		data = []byte{} // an empty file still seeds
+	}
+	return data, err
 }
 
 // fileViper is a viper for the local config file only: no env, no defaults.
@@ -468,14 +477,16 @@ func (l *Loader) Changed(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	_, version, err := l.store.Load(ctx)
-	if errors.Is(err, objstore.ErrNotFound) {
-		return true, nil
-	}
-	if err != nil {
+	missing := errors.Is(err, objstore.ErrNotFound)
+	if err != nil && !missing {
 		return false, err
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if missing {
+		// Still missing after a load that found nothing is not a change.
+		return !l.loaded || l.version != "", nil
+	}
 	return !l.loaded || version != l.version, nil
 }
 

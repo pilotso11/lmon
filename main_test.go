@@ -265,7 +265,9 @@ func Test_Main_WithStateStore(t *testing.T) {
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
 	t.Setenv("LMON_STATE_REFRESH", "20ms")
 	t.Setenv("LMON_WEB_PORT", "0")
-	t.Setenv("LMON_CONFIG_FILE", filepath.Join(t.TempDir(), "config.yaml"))
+	cfgFile := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(cfgFile, []byte("monitoring:\n  interval: 60\n"), 0o600))
+	t.Setenv("LMON_CONFIG_FILE", cfgFile)
 	logWriter = &common.AtomicWriter{}
 
 	go main()

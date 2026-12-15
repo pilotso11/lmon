@@ -72,14 +72,54 @@ func TestStore_SeedRace(t *testing.T) {
 	require.NoError(t, b.Ready())
 }
 
-func TestStore_NoLocalFileSeedsEmpty(t *testing.T) {
+func TestStore_NoLocalFileDoesNotSeed(t *testing.T) {
 	fake := objstoretest.New(t)
-	l := storeLoader(t, fake, "")
-	cfg, err := l.Load()
+	a := storeLoader(t, fake, "")
+	cfg, err := a.Load()
 	require.NoError(t, err)
 	assert.Equal(t, 60, cfg.Monitoring.Interval, "defaults")
 	_, ok := fake.Object("config.yaml")
-	assert.True(t, ok)
+	assert.False(t, ok, "no local file: nothing to seed")
+	require.NoError(t, a.Ready())
+	changed, err := a.Changed(t.Context())
+	require.NoError(t, err)
+	assert.False(t, changed, "still missing is not a change")
+
+	// An instance with a local file still seeds.
+	b := storeLoader(t, fake, seedYAML)
+	cfg, err = b.Load()
+	require.NoError(t, err)
+	assert.Equal(t, 42, cfg.Monitoring.Interval)
+	stored, ok := fake.Object("config.yaml")
+	require.True(t, ok)
+	assert.Equal(t, seedYAML, string(stored))
+
+	changed, err = a.Changed(t.Context())
+	require.NoError(t, err)
+	assert.True(t, changed)
+	cfg, err = a.Reload(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 42, cfg.Monitoring.Interval)
+}
+
+func TestStore_NoLocalFileFirstSaveCreates(t *testing.T) {
+	fake := objstoretest.New(t)
+	a := storeLoader(t, fake, "")
+	cfg, err := a.Load()
+	require.NoError(t, err)
+	cfg.Monitoring.Interval = 9
+	require.NoError(t, a.Save(cfg))
+	stored, ok := fake.Object("config.yaml")
+	require.True(t, ok)
+	assert.Contains(t, string(stored), "interval: 9")
+
+	// If someone seeded first, the create-only save conflicts.
+	fake2 := objstoretest.New(t)
+	b := storeLoader(t, fake2, "")
+	cfg, err = b.Load()
+	require.NoError(t, err)
+	fake2.SetObject("config.yaml", []byte(seedYAML))
+	assert.ErrorIs(t, b.Save(cfg), ErrConflict)
 }
 
 func TestStore_SaveAndReload(t *testing.T) {
