@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 
@@ -46,6 +48,22 @@ type Config struct {
 	Kubernetes KubernetesConfig
 	Aggregator AggregatorConfig
 	Database   DatabaseConfig
+}
+
+// Clone returns a copy that shares no maps or slices with c.
+func (c *Config) Clone() *Config {
+	out := *c
+	m := &out.Monitoring
+	m.Disk = maps.Clone(c.Monitoring.Disk)
+	m.Healthcheck = maps.Clone(c.Monitoring.Healthcheck)
+	m.Ping = maps.Clone(c.Monitoring.Ping)
+	m.Docker = maps.Clone(c.Monitoring.Docker)
+	m.K8sEvents = maps.Clone(c.Monitoring.K8sEvents)
+	m.K8sNodes = maps.Clone(c.Monitoring.K8sNodes)
+	m.K8sService = maps.Clone(c.Monitoring.K8sService)
+	m.K8sCNPG = maps.Clone(c.Monitoring.K8sCNPG)
+	m.AllowedRestartContainers = slices.Clone(c.Monitoring.AllowedRestartContainers)
+	return &out
 }
 
 func SanitiseName(name string) (string, bool) {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"lmon/objstore"
 )
@@ -30,6 +31,8 @@ type Server struct {
 	objects   map[string][]byte // by "bucket/prefix/key"
 	fail      int
 	conflicts int
+	delay     time.Duration
+	requests  int
 }
 
 func New(t testing.TB) *Server {
@@ -53,6 +56,21 @@ func (s *Server) Fail(code int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.fail = code
+}
+
+// Delay makes every request wait d before it is handled, like a slow store.
+func (s *Server) Delay(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.delay = d
+}
+
+// Requests returns how many requests have arrived, including ones still in
+// their delay.
+func (s *Server) Requests() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.requests
 }
 
 // ConflictNext makes the next n PUTs return 412 as if another writer won.
@@ -89,6 +107,12 @@ func writeError(w http.ResponseWriter, status int, code string) {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	s.requests++
+	delay := s.delay
+	s.mu.Unlock()
+	time.Sleep(delay)
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.fail != 0 {

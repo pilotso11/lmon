@@ -121,6 +121,7 @@ func (w *customResponseWriter) Header() http.Header {
 // It manages the lifecycle of the web server, routes, and provides thread-safe access to configuration.
 type Server struct {
 	mu              sync.Mutex                // Mutex to protect concurrent access to config.
+	changeMu        sync.Mutex                // Serialises config changes and refreshes, which call the store without holding mu.
 	config          *config.Config            // Application configuration.
 	loader          *config.Loader            // Configuration loader for persisting config changes.
 	monitor         *monitors.Service         // Monitoring service for system and custom checks.
@@ -765,9 +766,6 @@ func (s *Server) unmarshallBody(w http.ResponseWriter, r *http.Request, data any
 // Route: POST /api/config/system
 func (s *Server) handleUpdateSystemConfig(ctx context.Context) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-
 		var cfg config.SystemConfig
 		ok := s.unmarshallBody(w, r, &cfg)
 		if !ok {
@@ -792,30 +790,40 @@ func (s *Server) handleUpdateSystemConfig(ctx context.Context) http.HandlerFunc 
 	}
 }
 
+// statusError is an error from a change with the HTTP status to answer with.
+type statusError struct {
+	code int
+	msg  string
+}
+
+func (e statusError) Error() string { return e.msg }
+
 // change applies a UI change to the running config and saves it. If another
 // instance saved first, it reloads the stored config, applies the change once
-// more and saves again. failCode is the status for an error from apply. The
-// caller holds s.mu.
+// more and saves again. failCode is the status for an error from apply,
+// unless it is a statusError. apply runs under s.mu; the store is only called
+// without s.mu, so dashboards and webhooks never wait for it.
 func (s *Server) change(ctx context.Context, w http.ResponseWriter, failCode int, apply func() error) {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 	if err := s.loader.Ready(); err != nil {
 		writeSaveError(w, err)
 		return
 	}
-	if err := apply(); err != nil {
-		log.Printf("change: %v", err)
-		http.Error(w, err.Error(), failCode)
+	cfg, err := s.applyChange(apply)
+	if err != nil {
+		writeApplyError(w, failCode, err)
 		return
 	}
-	err := s.persist()
+	err = s.loader.Save(cfg)
 	if errors.Is(err, config.ErrConflict) {
 		log.Printf("change: the stored config changed; reloading and applying the change again")
-		if err = s.reloadConfigLocked(ctx); err == nil {
-			if err = apply(); err != nil {
-				log.Printf("change: %v", err)
-				http.Error(w, err.Error(), failCode)
+		if err = s.reloadConfig(ctx); err == nil {
+			if cfg, err = s.applyChange(apply); err != nil {
+				writeApplyError(w, failCode, err)
 				return
 			}
-			err = s.persist()
+			err = s.loader.Save(cfg)
 		}
 	}
 	if err != nil {
@@ -826,12 +834,27 @@ func (s *Server) change(ctx context.Context, w http.ResponseWriter, failCode int
 	http.Error(w, http.StatusText(http.StatusOK), http.StatusOK)
 }
 
-// persist copies the running monitors into the config and saves it.
-func (s *Server) persist() error {
-	if err := s.monitor.Save(s.config); err != nil {
-		return err
+// applyChange runs apply under s.mu and returns a copy of the resulting
+// config to save.
+func (s *Server) applyChange(apply func() error) (*config.Config, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := apply(); err != nil {
+		return nil, err
 	}
-	return s.loader.Save(s.config)
+	if err := s.monitor.Save(s.config); err != nil {
+		return nil, err
+	}
+	return s.config.Clone(), nil
+}
+
+func writeApplyError(w http.ResponseWriter, failCode int, err error) {
+	log.Printf("change: %v", err)
+	var se statusError
+	if errors.As(err, &se) {
+		failCode = se.code
+	}
+	http.Error(w, err.Error(), failCode)
 }
 
 func writeSaveError(w http.ResponseWriter, err error) {
@@ -850,9 +873,6 @@ func writeSaveError(w http.ResponseWriter, err error) {
 // Route: POST /api/config/interval
 func (s *Server) handleIntervalUpdate(ctx context.Context) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-
 		var cfg struct {
 			Interval int
 		}
@@ -872,9 +892,6 @@ func (s *Server) handleIntervalUpdate(ctx context.Context) http.HandlerFunc {
 // Route: POST /api/config/disk/{id}
 func (s *Server) handleAddDiskMonitor(ctx context.Context) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-
 		id := r.PathValue("id")
 		var cfg config.DiskConfig
 		ok := s.unmarshallBody(w, r, &cfg)
@@ -898,9 +915,6 @@ func (s *Server) handleAddDiskMonitor(ctx context.Context) http.HandlerFunc {
 // Route: POST /api/config/health/{id}
 func (s *Server) handleAddHealthCheck(ctx context.Context) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-
 		id := r.PathValue("id")
 		var cfg config.HealthcheckConfig
 		ok := s.unmarshallBody(w, r, &cfg)
@@ -924,9 +938,6 @@ func (s *Server) handleAddHealthCheck(ctx context.Context) http.HandlerFunc {
 // Route: POST /api/config/webhook
 func (s *Server) handleUpdateWebhook(ctx context.Context) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-
 		var cfg config.WebhookConfig
 		ok := s.unmarshallBody(w, r, &cfg)
 		if !ok {
@@ -937,12 +948,11 @@ func (s *Server) handleUpdateWebhook(ctx context.Context) http.HandlerFunc {
 		// when only enabling or disabling. API clients may echo the redacted
 		// value. Both mean "keep the stored URL".
 		keepURL := cfg.URL == "" || cfg.URL == redactedValue
-		if !keepURL && cfg.URL != s.config.Webhook.URL && os.Getenv("LMON_WEBHOOK_URL") != "" {
-			// Save never writes an env-supplied URL, so the change would be lost on restart.
-			http.Error(w, "webhook URL is set by LMON_WEBHOOK_URL", http.StatusConflict)
-			return
-		}
 		s.change(ctx, w, http.StatusInternalServerError, func() error {
+			if !keepURL && cfg.URL != s.config.Webhook.URL && os.Getenv("LMON_WEBHOOK_URL") != "" {
+				// Save never writes an env-supplied URL, so the change would be lost on restart.
+				return statusError{http.StatusConflict, "webhook URL is set by LMON_WEBHOOK_URL"}
+			}
 			wh := cfg
 			if keepURL {
 				// Read at apply time: after a reload the stored URL may be new.
@@ -959,48 +969,44 @@ func (s *Server) handleUpdateWebhook(ctx context.Context) http.HandlerFunc {
 // Route: DELETE /api/config/{type}/{id}
 func (s *Server) handleDeleteMonitor(ctx context.Context) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-
 		t := r.PathValue("type")
 		id := r.PathValue("id")
-		var m monitors.Monitor
-		switch t {
-		case "disk":
-			m, _ = s.mapper.NewDisk(ctx, id, config.DiskConfig{})
-		case "health":
-			m, _ = s.mapper.NewHealthcheck(ctx, id, config.HealthcheckConfig{})
-		case "ping":
-			// Use a dummy config with valid amberThreshold so Name() is correct
-			m, _ = s.mapper.NewPing(ctx, id, config.PingConfig{AmberThreshold: 1})
-		case "docker":
-			// Use a dummy config so Name() is correct
-			m, _ = s.mapper.NewDocker(ctx, id, config.DockerConfig{Containers: "dummy", Threshold: 1})
-		case "k8sevents":
-			m, _ = s.mapper.NewK8sEvents(ctx, id, config.K8sEventsConfig{})
-		case "k8snodes":
-			m, _ = s.mapper.NewK8sNodes(ctx, id, config.K8sNodesConfig{})
-		case "k8sservice":
-			m, _ = s.mapper.NewK8sService(ctx, id, config.K8sServiceConfig{Threshold: 1})
-		case "k8scnpg":
-			m, _ = s.mapper.NewK8sCNPG(ctx, id, config.K8sCNPGConfig{})
-		default:
-			log.Printf("handleDeleteMonitor invalid type: %s", r.URL.String())
-			http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
-			return
-		}
-		if s.monitor.Get(m.Name()) == nil {
-			log.Printf("handleDeleteMonitor %s: %v", r.URL.String(), monitors.ErrNotFound{Name: m.Name()})
-			http.Error(w, http.StatusText(http.StatusNotFound), http.StatusBadRequest)
-			return
-		}
+		first := true
 		s.change(ctx, w, http.StatusInternalServerError, func() error {
-			s.closeMonitor(m.Name())
-			// After a reload another instance may have deleted it already.
-			if err := s.monitor.Remove(m); err != nil && !errors.As(err, &monitors.ErrNotFound{}) {
-				return err
+			var m monitors.Monitor
+			switch t {
+			case "disk":
+				m, _ = s.mapper.NewDisk(ctx, id, config.DiskConfig{})
+			case "health":
+				m, _ = s.mapper.NewHealthcheck(ctx, id, config.HealthcheckConfig{})
+			case "ping":
+				// Use a dummy config with valid amberThreshold so Name() is correct
+				m, _ = s.mapper.NewPing(ctx, id, config.PingConfig{AmberThreshold: 1})
+			case "docker":
+				// Use a dummy config so Name() is correct
+				m, _ = s.mapper.NewDocker(ctx, id, config.DockerConfig{Containers: "dummy", Threshold: 1})
+			case "k8sevents":
+				m, _ = s.mapper.NewK8sEvents(ctx, id, config.K8sEventsConfig{})
+			case "k8snodes":
+				m, _ = s.mapper.NewK8sNodes(ctx, id, config.K8sNodesConfig{})
+			case "k8sservice":
+				m, _ = s.mapper.NewK8sService(ctx, id, config.K8sServiceConfig{Threshold: 1})
+			case "k8scnpg":
+				m, _ = s.mapper.NewK8sCNPG(ctx, id, config.K8sCNPGConfig{})
+			default:
+				return statusError{http.StatusBadRequest, http.StatusText(http.StatusBadRequest)}
 			}
-			return nil
+			// On the retry after a reload, another instance may have deleted it already.
+			wasFirst := first
+			first = false
+			if s.monitor.Get(m.Name()) == nil {
+				if wasFirst {
+					return statusError{http.StatusBadRequest, http.StatusText(http.StatusNotFound)}
+				}
+				return nil
+			}
+			s.closeMonitor(m.Name())
+			return s.monitor.Remove(m)
 		})
 	}
 }
@@ -1010,9 +1016,6 @@ func (s *Server) handleDeleteMonitor(ctx context.Context) http.HandlerFunc {
 // Route: POST /api/config/ping/{id}
 func (s *Server) handleAddPingMonitor(ctx context.Context) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-
 		id := r.PathValue("id")
 		var cfg config.PingConfig
 		ok := s.unmarshallBody(w, r, &cfg)
@@ -1036,9 +1039,6 @@ func (s *Server) handleAddPingMonitor(ctx context.Context) http.HandlerFunc {
 // Route: POST /api/config/docker/{id}
 func (s *Server) handleAddDockerMonitor(ctx context.Context) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-
 		id := r.PathValue("id")
 		var cfg config.DockerConfig
 		ok := s.unmarshallBody(w, r, &cfg)
@@ -1062,14 +1062,6 @@ func (s *Server) handleAddDockerMonitor(ctx context.Context) http.HandlerFunc {
 // Route: POST /api/config/k8sevents/{id}
 func (s *Server) handleAddK8sEventsMonitor(ctx context.Context) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-
-		if !s.config.Kubernetes.Enabled {
-			http.Error(w, "Kubernetes monitoring is not enabled", http.StatusBadRequest)
-			return
-		}
-
 		id := r.PathValue("id")
 		var cfg config.K8sEventsConfig
 		ok := s.unmarshallBody(w, r, &cfg)
@@ -1078,6 +1070,9 @@ func (s *Server) handleAddK8sEventsMonitor(ctx context.Context) http.HandlerFunc
 		}
 
 		s.change(ctx, w, http.StatusInternalServerError, func() error {
+			if !s.config.Kubernetes.Enabled {
+				return statusError{http.StatusBadRequest, "Kubernetes monitoring is not enabled"}
+			}
 			m, err := s.mapper.NewK8sEvents(ctx, id, cfg)
 			if err != nil {
 				return err
@@ -1093,14 +1088,6 @@ func (s *Server) handleAddK8sEventsMonitor(ctx context.Context) http.HandlerFunc
 // Route: POST /api/config/k8snodes/{id}
 func (s *Server) handleAddK8sNodesMonitor(ctx context.Context) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-
-		if !s.config.Kubernetes.Enabled {
-			http.Error(w, "Kubernetes monitoring is not enabled", http.StatusBadRequest)
-			return
-		}
-
 		id := r.PathValue("id")
 		var cfg config.K8sNodesConfig
 		ok := s.unmarshallBody(w, r, &cfg)
@@ -1109,6 +1096,9 @@ func (s *Server) handleAddK8sNodesMonitor(ctx context.Context) http.HandlerFunc 
 		}
 
 		s.change(ctx, w, http.StatusInternalServerError, func() error {
+			if !s.config.Kubernetes.Enabled {
+				return statusError{http.StatusBadRequest, "Kubernetes monitoring is not enabled"}
+			}
 			m, err := s.mapper.NewK8sNodes(ctx, id, cfg)
 			if err != nil {
 				return err
@@ -1124,14 +1114,6 @@ func (s *Server) handleAddK8sNodesMonitor(ctx context.Context) http.HandlerFunc 
 // Route: POST /api/config/k8sservice/{id}
 func (s *Server) handleAddK8sServiceMonitor(ctx context.Context) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-
-		if !s.config.Kubernetes.Enabled {
-			http.Error(w, "Kubernetes monitoring is not enabled", http.StatusBadRequest)
-			return
-		}
-
 		id := r.PathValue("id")
 		var cfg config.K8sServiceConfig
 		ok := s.unmarshallBody(w, r, &cfg)
@@ -1140,6 +1122,9 @@ func (s *Server) handleAddK8sServiceMonitor(ctx context.Context) http.HandlerFun
 		}
 
 		s.change(ctx, w, http.StatusInternalServerError, func() error {
+			if !s.config.Kubernetes.Enabled {
+				return statusError{http.StatusBadRequest, "Kubernetes monitoring is not enabled"}
+			}
 			m, err := s.mapper.NewK8sService(ctx, id, cfg)
 			if err != nil {
 				return err
@@ -1155,14 +1140,6 @@ func (s *Server) handleAddK8sServiceMonitor(ctx context.Context) http.HandlerFun
 // Route: POST /api/config/k8scnpg/{id}
 func (s *Server) handleAddK8sCNPGMonitor(ctx context.Context) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-
-		if !s.config.Kubernetes.Enabled {
-			http.Error(w, "Kubernetes monitoring is not enabled", http.StatusBadRequest)
-			return
-		}
-
 		id := r.PathValue("id")
 		var cfg config.K8sCNPGConfig
 		ok := s.unmarshallBody(w, r, &cfg)
@@ -1171,6 +1148,9 @@ func (s *Server) handleAddK8sCNPGMonitor(ctx context.Context) http.HandlerFunc {
 		}
 
 		s.change(ctx, w, http.StatusInternalServerError, func() error {
+			if !s.config.Kubernetes.Enabled {
+				return statusError{http.StatusBadRequest, "Kubernetes monitoring is not enabled"}
+			}
 			m, err := s.mapper.NewK8sCNPG(ctx, id, cfg)
 			if err != nil {
 				return err
@@ -1437,16 +1417,19 @@ func (s *Server) replaceConfigLocked(ctx context.Context, cfg *config.Config) er
 	return nil
 }
 
-// reloadConfigLocked reads the stored config and makes it the running one.
-// If the config can't be applied, the loader is put back, so the next
-// refresh tries again. The caller holds s.mu.
-func (s *Server) reloadConfigLocked(ctx context.Context) error {
+// reloadConfig reads the stored config without holding s.mu, then makes it
+// the running one under s.mu. If the config can't be applied, the loader is
+// put back, so the next refresh tries again. The caller holds s.changeMu.
+func (s *Server) reloadConfig(ctx context.Context) error {
 	snap := s.loader.Snapshot()
 	cfg, err := s.loader.Reload(ctx)
 	if err != nil {
 		return err
 	}
-	if err := s.replaceConfigLocked(ctx, cfg); err != nil {
+	s.mu.Lock()
+	err = s.replaceConfigLocked(ctx, cfg)
+	s.mu.Unlock()
+	if err != nil {
 		s.loader.Restore(snap)
 		return fmt.Errorf("can't apply the stored config: %w", err)
 	}
@@ -1478,6 +1461,8 @@ func (s *Server) refreshState(ctx context.Context) {
 			log.Printf("refresh users: %v", err)
 		}
 	}
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 	changed, err := s.loader.Changed(ctx)
 	if err != nil {
 		log.Printf("refresh config: %v", err)
@@ -1486,9 +1471,7 @@ func (s *Server) refreshState(ctx context.Context) {
 	if !changed {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.reloadConfigLocked(ctx); err != nil {
+	if err := s.reloadConfig(ctx); err != nil {
 		log.Printf("refresh config: %v", err)
 		return
 	}

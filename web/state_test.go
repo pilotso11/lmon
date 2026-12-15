@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"os"
@@ -262,4 +263,63 @@ func TestRefreshRejectedConfigLeavesNodeUnchanged(t *testing.T) {
 	s.refreshState(ctx)
 	assert.Nil(t, s.monitor.Get("disk_root"))
 	assert.NotNil(t, s.monitor.Get("disk_new"))
+}
+
+// TestSlowStoreDoesNotBlockReads checks that no store request is made while
+// s.mu is held: reads and webhooks must not wait for a slow save or refresh.
+func TestSlowStoreDoesNotBlockReads(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+	s.Start(ctx)
+	s.mu.Lock()
+	s.config.Webhook.Enabled = false // SendWebhook only takes the lock
+	s.mu.Unlock()
+
+	const delay = 600 * time.Millisecond
+	fast := func(name string) {
+		t.Helper()
+		start := time.Now()
+		res, _ := GetTestRequest(ctx, t, s, "/api/items")
+		assert.Equal(t, http.StatusOK, res.StatusCode)
+		start2 := time.Now()
+		s.SendWebhook("test")
+		assert.Less(t, time.Since(start2), delay/3, "%s: SendWebhook waited", name)
+		assert.Less(t, time.Since(start), delay/2, "%s: GET /api/items waited", name)
+	}
+	waitForRequest := func(want int) {
+		t.Helper()
+		require.Eventually(t, func() bool { return fake.Requests() >= want }, 2*time.Second, time.Millisecond)
+	}
+
+	// A UI save in flight.
+	fake.Delay(delay)
+	done := make(chan struct{})
+	before := fake.Requests()
+	go func() {
+		defer close(done)
+		body := bytes.NewBufferString(`{"Interval":30}`)
+		res, err := http.Post(s.ServerUrl+"/api/config/interval", "application/json", body)
+		if err == nil {
+			_ = res.Body.Close()
+		}
+	}()
+	waitForRequest(before + 1) // the PUT
+	fast("save")
+	<-done
+
+	// A refresh in flight.
+	fake.Delay(0)
+	otherInstance(t, fake, func(c *config.Config) { c.Monitoring.Interval = 20 })
+	fake.Delay(delay)
+	done = make(chan struct{})
+	before = fake.Requests()
+	go func() {
+		defer close(done)
+		s.refreshState(ctx)
+	}()
+	waitForRequest(before + 2) // Changed's GET, then Reload's GET
+	fast("refresh")
+	<-done
 }
