@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -198,12 +199,51 @@ func TestStore_UnreachableAtStartThenRecovers(t *testing.T) {
 
 func TestStore_BadStoredYAMLFallsBack(t *testing.T) {
 	fake := objstoretest.New(t)
-	fake.SetObject("config.yaml", []byte("monitoring: [\n"))
+	bad := []byte("monitoring: [\n")
+	fake.SetObject("config.yaml", bad)
 	l := storeLoader(t, fake, seedYAML)
 	cfg, err := l.Load()
 	require.NoError(t, err)
+	assert.Equal(t, 42, cfg.Monitoring.Interval, "runs on the local file")
+
+	// The store is reachable, so a change may replace the unusable object.
+	require.NoError(t, l.Ready())
+	assert.Equal(t, objstoretest.ETag(bad), l.Version())
+	changed, err := l.Changed(t.Context())
+	require.NoError(t, err)
+	assert.True(t, changed, "refresh keeps trying while the stored config is unusable")
+
+	cfg.Monitoring.Interval = 43
+	require.NoError(t, l.Save(cfg))
+	stored, _ := fake.Object("config.yaml")
+	assert.Contains(t, string(stored), "interval: 43")
+	changed, err = l.Changed(t.Context())
+	require.NoError(t, err)
+	assert.False(t, changed, "usable again after the save")
+}
+
+func TestStore_UseLocalFile(t *testing.T) {
+	fake := objstoretest.New(t)
+	fake.SetObject("config.yaml", []byte("monitoring:\n  interval: 77\n"))
+	l := storeLoader(t, fake, seedYAML)
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	require.Equal(t, 77, cfg.Monitoring.Interval)
+	version := l.Version()
+
+	// The caller could not apply what the store holds.
+	cfg, err = l.UseLocalFile(errors.New("rejected"))
+	require.NoError(t, err)
 	assert.Equal(t, 42, cfg.Monitoring.Interval)
-	assert.ErrorIs(t, l.Ready(), ErrNotLoaded)
+	require.NoError(t, l.Ready())
+	assert.Equal(t, version, l.Version())
+	changed, err := l.Changed(t.Context())
+	require.NoError(t, err)
+	assert.True(t, changed)
+
+	plain := NewLoader("config.yaml", []string{t.TempDir()})
+	_, err = plain.UseLocalFile(errors.New("x"))
+	assert.Error(t, err, "only with a store")
 }
 
 func TestStore_BadLocalFileCannotSeed(t *testing.T) {

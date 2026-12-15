@@ -704,3 +704,22 @@ func TestRefreshMatchesMixedCaseIDs(t *testing.T) {
 	assert.NotContains(t, buf.String(), "Removed ")
 	assert.Nil(t, s.monitor.Get("disk_data"))
 }
+
+func TestUIChangeReplacesStoredConfigUnusableAtStartup(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	fake.SetObject("config.yaml", []byte("monitoring: [\n"))
+	s := startStateServer(ctx, t, fake)
+	s.Start(ctx)
+	require.NotNil(t, s.monitor.Get("disk_root"), "running on the local file")
+
+	s.refreshState(ctx) // still unusable: logged, node unchanged
+	require.NotNil(t, s.monitor.Get("disk_root"))
+
+	res, body := PostTestRequest(ctx, t, s, "/api/config/disk/mine", config.DiskConfig{Path: "/mine", Threshold: 75})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	stored, _ := fake.Object("config.yaml")
+	assert.Contains(t, string(stored), "/mine")
+	assert.Contains(t, string(stored), "path: /\n")
+}

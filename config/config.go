@@ -267,6 +267,9 @@ type Loader struct {
 	version string
 	stored  []byte // the object as last loaded or saved; Save keeps its URLs
 	loaded  bool
+	// unusable means the store holds a config this node could not use, so it
+	// runs on the local file. Changes may replace the stored config.
+	unusable bool
 }
 
 var (
@@ -388,10 +391,49 @@ func (l *Loader) Load() (*Config, error) {
 		if err == nil {
 			return cfg, nil
 		}
+		var bad *BadStoredError
+		if errors.As(err, &bad) {
+			return l.useLocalFile(bad.Version, err)
+		}
 		log.Printf("config: state store unavailable, using the local config file; changes are refused until it loads: %v", err)
 		l.setState(nil, "", false)
 	}
+	return l.readLocal()
+}
 
+// UseLocalFile switches to the local config file because the stored config,
+// which this loader read, could not be applied. As when it can't be read,
+// the next Save replaces it and Changed keeps reporting a change so a
+// refresh tries again.
+func (l *Loader) UseLocalFile(reason error) (*Config, error) {
+	if l.store == nil {
+		return nil, errors.New("config: no state store")
+	}
+	return l.useLocalFile(l.Version(), reason)
+}
+
+func (l *Loader) useLocalFile(version string, reason error) (*Config, error) {
+	log.Printf("config: the stored config can't be used (%v); using the local config file; the next change replaces the stored config", reason)
+	local, err := l.localFile()
+	if err != nil {
+		return nil, err
+	}
+	l.v = viper.New()
+	cfg, err := l.readLocal()
+	if err != nil {
+		return nil, err
+	}
+	if local == nil {
+		local = []byte{}
+	}
+	l.mu.Lock()
+	l.stored, l.version, l.loaded, l.unusable = local, version, true, true
+	l.mu.Unlock()
+	return cfg, nil
+}
+
+// readLocal reads the local config file into l.v and decodes it.
+func (l *Loader) readLocal() (*Config, error) {
 	l.init()
 
 	// Try to read config file
@@ -511,6 +553,9 @@ func (l *Loader) Changed(ctx context.Context) (bool, error) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.unusable {
+		return true, nil
+	}
 	if missing {
 		// Still missing after a load that found nothing is not a change.
 		return !l.loaded || l.version != "", nil
@@ -559,26 +604,33 @@ func (l *Loader) UseVersion(version string) {
 
 // State is what a loader knows about the stored config.
 type State struct {
-	data    []byte
-	version string
-	loaded  bool
+	data     []byte
+	version  string
+	loaded   bool
+	unusable bool
 }
 
 // Snapshot returns the loader's state, for Restore.
 func (l *Loader) Snapshot() State {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return State{data: l.stored, version: l.version, loaded: l.loaded}
+	return State{data: l.stored, version: l.version, loaded: l.loaded, unusable: l.unusable}
 }
 
 // Restore puts back a state from Snapshot. A caller that reloaded a config it
 // could not apply uses it, so Changed reports the change again next time.
-func (l *Loader) Restore(st State) { l.setState(st.data, st.version, st.loaded) }
+func (l *Loader) Restore(st State) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.stored, l.version, l.loaded, l.unusable = st.data, st.version, st.loaded, st.unusable
+}
 
+// setState records a config read from or written to the store, or (with
+// loaded false) that the store could not be read.
 func (l *Loader) setState(data []byte, version string, loaded bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.stored, l.version, l.loaded = data, version, loaded
+	l.stored, l.version, l.loaded, l.unusable = data, version, loaded, false
 }
 
 // decode unmarshals l.v and applies the defaults that are not viper defaults.
