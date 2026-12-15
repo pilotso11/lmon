@@ -663,3 +663,59 @@ func TestService_AddClosesReplacedMonitor(t *testing.T) {
 	assert.Equal(t, int64(0), second.closed.Load(), "re-adding the same monitor does not close it")
 	assert.Same(t, second, s.Get(second.Name()))
 }
+
+// releaseMonitor's Check waits for release, then reports red.
+type releaseMonitor struct {
+	*MockMonitor
+	started chan struct{}
+	release chan struct{}
+}
+
+func newReleaseMonitor(name string) *releaseMonitor {
+	return &releaseMonitor{MockMonitor: NewMockMonitor(name, "test"), started: make(chan struct{}, 1), release: make(chan struct{})}
+}
+
+func (b *releaseMonitor) Check(context.Context) Result {
+	b.started <- struct{}{}
+	<-b.release
+	return Result{Status: RAGRed, Value: "late"}
+}
+
+func TestService_LateResultFromOldMonitorIsDropped(t *testing.T) {
+	cases := map[string]func(ctx context.Context, s *Service, old *releaseMonitor){
+		"replaced": func(ctx context.Context, s *Service, old *releaseMonitor) {
+			s.Add(ctx, NewMockMonitor(old.name, "test")) // reports green
+			require.Eventually(t, func() bool {
+				r, ok := s.Results()[old.Name()]
+				return ok && r.Status == RAGGreen
+			}, time.Second, time.Millisecond)
+		},
+		"removed": func(_ context.Context, s *Service, old *releaseMonitor) {
+			require.NoError(t, s.Remove(old))
+		},
+	}
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			push := NewMockPush()
+			s := NewService(ctx, time.Hour, time.Hour, push.Push)
+			old := newReleaseMonitor("x")
+			s.Add(ctx, old)
+			<-old.started // its first check is running
+
+			change(ctx, s, old)
+			close(old.release)
+			time.Sleep(50 * time.Millisecond) // let the late result arrive
+
+			r, ok := s.Results()[old.Name()]
+			if name == "removed" {
+				assert.False(t, ok, "no result resurrected for a removed monitor")
+			} else {
+				assert.Equal(t, RAGGreen, r.Status, "the old monitor's red result is dropped")
+			}
+			assert.Equal(t, 0, s.GetFailureCount(old.Name()))
+			assert.Equal(t, 0, push.Calls.Size(), "no alert from the old monitor")
+		})
+	}
+}

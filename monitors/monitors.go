@@ -83,10 +83,17 @@ type PushFunc func(ctx context.Context, m Monitor, prev, result Result)
 // Service manages the lifecycle of monitors, periodic checks, and result storage.
 // It is safe for concurrent use.
 type Service struct {
-	period       *common.AtomicDuration
-	timeout      *common.AtomicDuration
-	monitors     *xsync.Map[string, Monitor] // Map of monitor names to Monitor instances
-	result       *xsync.Map[string, Result]
+	period   *common.AtomicDuration
+	timeout  *common.AtomicDuration
+	monitors *xsync.Map[string, Monitor] // Map of monitor names to Monitor instances
+	result   *xsync.Map[string, Result]
+	// regs holds the current registration of each name. A check keeps the
+	// registration it ran for, so its result is dropped if the monitor was
+	// replaced or removed meanwhile. This works for value-type monitors too.
+	regs *xsync.Map[string, *registration]
+	// resultMu makes "is this still the registered monitor?" and storing its
+	// result one step, so a late result can't land after a replace or remove.
+	resultMu     sync.Mutex
 	failureCount *xsync.MapOf[string, *atomic.Int64]           // Track consecutive failures per monitor (atomic to avoid races)
 	maintenance  *xsync.Map[string, *config.MaintenanceConfig] // Optional maintenance windows per monitor
 	cancel       context.CancelFunc
@@ -104,6 +111,7 @@ func NewService(ctx context.Context, period time.Duration, timeout time.Duration
 		timeout:      common.NewAtomicDuration(timeout),
 		monitors:     xsync.NewMap[string, Monitor](),
 		result:       xsync.NewMap[string, Result](),
+		regs:         xsync.NewMap[string, *registration](),
 		failureCount: xsync.NewMapOf[string, *atomic.Int64](),
 		maintenance:  xsync.NewMap[string, *config.MaintenanceConfig](),
 		push:         push,
@@ -120,10 +128,18 @@ func (s *Service) SetPush(push PushFunc) {
 	s.push = push
 }
 
+// registration is one Add of a monitor; only its pointer identity matters.
+type registration struct{ m Monitor }
+
 // Add adds a monitor to the service and performs an initial check asynchronously.
 // A monitor it replaces is closed, so its resources (e.g. Docker clients) are released.
 func (s *Service) Add(ctx context.Context, m Monitor) {
-	if old, ok := s.monitors.LoadAndStore(m.Name(), m); ok && !sameMonitor(old, m) {
+	reg := &registration{m: m}
+	s.resultMu.Lock()
+	old, ok := s.monitors.LoadAndStore(m.Name(), m)
+	s.regs.Store(m.Name(), reg)
+	s.resultMu.Unlock()
+	if ok && !sameMonitor(old, m) {
 		if closer, ok := old.(io.Closer); ok {
 			if err := closer.Close(); err != nil {
 				log.Printf("Error closing replaced monitor %s: %v", m.Name(), err)
@@ -136,7 +152,7 @@ func (s *Service) Add(ctx context.Context, m Monitor) {
 			return
 		}
 		result := m.Check(ctx)
-		s.checkStoreAndPush(ctx, m, result)
+		s.checkStoreAndPush(ctx, m, reg, result)
 	}()
 }
 
@@ -171,11 +187,14 @@ func (s *Service) isInMaintenance(name string) bool {
 // Returns ErrNotFound if the monitor does not exist.
 func (s *Service) Remove(m Monitor) error {
 	name := m.Name()
+	s.resultMu.Lock()
+	defer s.resultMu.Unlock()
 	_, ok := s.monitors.Load(name)
 	if !ok {
 		return ErrNotFound{Name: name}
 	}
 	s.monitors.Delete(name)
+	s.regs.Delete(name)
 	s.result.Delete(name)       // Remove any pending result immediately
 	s.failureCount.Delete(name) // Remove failure count
 	s.maintenance.Delete(name)  // Remove maintenance window
@@ -259,9 +278,10 @@ func (s *Service) checkMonitors(ctx context.Context) {
 		if mc, ok := s.maintenance.Load(key); ok && IsInMaintenanceWindow(mc, now) {
 			return true // skip this monitor — in maintenance window
 		}
+		reg, _ := s.regs.Load(key)
 		go func(ctx context.Context, m Monitor) {
 			// Store and push result if changed or first non-green
-			s.checkStoreAndPush(ctx, m, m.Check(ctx))
+			s.checkStoreAndPush(ctx, m, reg, m.Check(ctx))
 		}(ctx, m)
 		return true
 	})
@@ -269,7 +289,9 @@ func (s *Service) checkMonitors(ctx context.Context) {
 
 // checkStoreAndPush updates the result map and triggers the push callback if needed.
 // It tracks consecutive failures and only triggers alerts when the alertThreshold is reached.
-func (s *Service) checkStoreAndPush(ctx context.Context, m Monitor, result Result) {
+// reg is the registration the check ran for; the result is dropped if the
+// name is no longer registered to it.
+func (s *Service) checkStoreAndPush(ctx context.Context, m Monitor, reg *registration, result Result) {
 	// lmon cancelled the check itself (loop restart on SetConfig/SetPeriod, or
 	// shutdown), so the result says nothing about the monitored thing. A real
 	// timeout ends with DeadlineExceeded and is still counted.
@@ -279,6 +301,14 @@ func (s *Service) checkStoreAndPush(ctx context.Context, m Monitor, result Resul
 	}
 	result.DisplayName = m.DisplayName()
 	result.Group = m.Group()
+
+	s.resultMu.Lock()
+	_, present := s.monitors.Load(m.Name())
+	if cur, _ := s.regs.Load(m.Name()); !present || cur != reg {
+		s.resultMu.Unlock()
+		log.Printf("%s: monitor replaced or removed during its check, result dropped: %s", m.Name(), result.Value)
+		return
+	}
 	prev, ok := s.result.Load(m.Name()) // get previous result
 	s.result.Store(m.Name(), result)
 
@@ -317,6 +347,7 @@ func (s *Service) checkStoreAndPush(ctx context.Context, m Monitor, result Resul
 			shouldAlert = true
 		}
 	}
+	s.resultMu.Unlock()
 
 	if shouldAlert {
 		s.push(ctx, m, prev, result)
