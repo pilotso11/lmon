@@ -184,6 +184,19 @@ func NewServerWithContext(ctx context.Context, cfg *config.Config, loader *confi
 	server.setupRoutes(ctx)
 
 	err = server.SetConfig(ctx, cfg.Monitoring)
+	if err != nil && loader.UsesStore() {
+		// A stored config that can't be applied must not stop lmon, or every
+		// restart fails the same way. Run on the local file as when the store
+		// is unreachable; the next change replaces it, a refresh retries it.
+		var local *config.Config
+		if local, err = loader.UseLocalFile(err); err == nil {
+			// main already used these startup settings.
+			local.Web, local.Kubernetes = cfg.Web, cfg.Kubernetes
+			local.Aggregator, local.Database = cfg.Aggregator, cfg.Database
+			server.config = local
+			err = server.SetConfig(ctx, local.Monitoring)
+		}
+	}
 	if err != nil {
 		log.Printf("NewServerWithContext: %v", err)
 		return nil, fmt.Errorf("failed to set initial configuration: %w", err)

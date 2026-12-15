@@ -401,6 +401,9 @@ func (l *Loader) Load() (*Config, error) {
 	return l.readLocal()
 }
 
+// UsesStore reports whether the config is kept in an object store.
+func (l *Loader) UsesStore() bool { return l.store != nil }
+
 // UseLocalFile switches to the local config file because the stored config,
 // which this loader read, could not be applied. As when it can't be read,
 // the next Save replaces it and Changed keeps reporting a change so a

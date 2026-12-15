@@ -723,3 +723,41 @@ func TestUIChangeReplacesStoredConfigUnusableAtStartup(t *testing.T) {
 	assert.Contains(t, string(stored), "/mine")
 	assert.Contains(t, string(stored), "path: /\n")
 }
+
+func TestStartupWithStoredConfigTheMapperRejects(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	rejected := "monitoring:\n  ping:\n    bad:\n      address: 10.0.0.1\n" // no amberthreshold
+	fake.SetObject("config.yaml", []byte(rejected))
+
+	s := startStateServer(ctx, t, fake) // must not fail
+	s.Start(ctx)
+	assert.NotNil(t, s.monitor.Get("disk_root"), "running on the local file")
+	assert.Nil(t, s.monitor.Get("ping_bad"))
+	changed, err := s.loader.Changed(ctx)
+	require.NoError(t, err)
+	assert.True(t, changed, "refresh keeps trying")
+	s.refreshState(ctx)
+	assert.NotNil(t, s.monitor.Get("disk_root"))
+
+	res, body := PostTestRequest(ctx, t, s, "/api/config/disk/mine", config.DiskConfig{Path: "/mine", Threshold: 75})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	stored, _ := fake.Object("config.yaml")
+	assert.NotContains(t, string(stored), "bad")
+	assert.Contains(t, string(stored), "/mine")
+}
+
+func TestStartupFailsWhenLocalConfigIsRejectedToo(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	t.Setenv("LMON_WEB_PORT", "0")
+	t.Setenv("LMON_WEB_HOST", "127.0.0.1")
+	l := config.NewLoader("config.yaml", []string{t.TempDir()})
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	cfg.Monitoring.Ping["bad"] = config.PingConfig{Address: "10.0.0.1"}
+	mon := monitors.NewService(ctx, time.Hour, time.Second, nil)
+	_, err = NewServerWithContext(ctx, cfg, l, mon, mapper.NewMapper(NewMockImplementations(&MockWebhookHandler{})))
+	assert.Error(t, err, "file mode keeps failing at startup")
+}
