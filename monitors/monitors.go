@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -119,8 +121,15 @@ func (s *Service) SetPush(push PushFunc) {
 }
 
 // Add adds a monitor to the service and performs an initial check asynchronously.
+// A monitor it replaces is closed, so its resources (e.g. Docker clients) are released.
 func (s *Service) Add(ctx context.Context, m Monitor) {
-	s.monitors.Store(m.Name(), m)
+	if old, ok := s.monitors.LoadAndStore(m.Name(), m); ok && !sameMonitor(old, m) {
+		if closer, ok := old.(io.Closer); ok {
+			if err := closer.Close(); err != nil {
+				log.Printf("Error closing replaced monitor %s: %v", m.Name(), err)
+			}
+		}
+	}
 
 	go func() {
 		if s.isInMaintenance(m.Name()) {
@@ -140,6 +149,13 @@ func (s *Service) AddWithMaintenance(ctx context.Context, m Monitor, mc *config.
 		s.maintenance.Delete(m.Name())
 	}
 	s.Add(ctx, m)
+}
+
+// sameMonitor reports whether a and b are the same pointer. Value-type
+// monitors are copies, and comparing them can panic, so they never match.
+func sameMonitor(a, b Monitor) bool {
+	t := reflect.TypeOf(a)
+	return t == reflect.TypeOf(b) && t.Kind() == reflect.Pointer && a == b
 }
 
 // isInMaintenance checks whether the named monitor is currently in a maintenance window.

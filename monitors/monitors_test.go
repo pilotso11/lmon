@@ -634,3 +634,32 @@ func TestService_Names(t *testing.T) {
 	s.Add(ctx, b)
 	assert.ElementsMatch(t, []string{a.Name(), b.Name()}, s.Names())
 }
+
+// closingMonitor records Close calls.
+type closingMonitor struct {
+	*MockMonitor
+	closed atomic.Int64
+}
+
+func (c *closingMonitor) Close() error {
+	c.closed.Inc()
+	return nil
+}
+
+func TestService_AddClosesReplacedMonitor(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s := NewService(ctx, time.Hour, time.Second, nil)
+	first := &closingMonitor{MockMonitor: NewMockMonitor("x", "test")}
+	second := &closingMonitor{MockMonitor: NewMockMonitor("x", "test")}
+
+	s.Add(ctx, first)
+	assert.Equal(t, int64(0), first.closed.Load())
+	s.Add(ctx, second)
+	assert.Equal(t, int64(1), first.closed.Load(), "replaced monitor is closed")
+	assert.Equal(t, int64(0), second.closed.Load())
+
+	s.Add(ctx, second)
+	assert.Equal(t, int64(0), second.closed.Load(), "re-adding the same monitor does not close it")
+	assert.Same(t, second, s.Get(second.Name()))
+}
