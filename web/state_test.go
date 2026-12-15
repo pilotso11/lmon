@@ -231,3 +231,35 @@ func TestUIChangeReloadFailsAfterConflict(t *testing.T) {
 	res, _ := PostTestRequest(ctx, t, s, "/api/config/interval", map[string]int{"Interval": 30})
 	assert.Equal(t, http.StatusInternalServerError, res.StatusCode)
 }
+
+func TestRefreshRejectedConfigLeavesNodeUnchanged(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+
+	otherInstance(t, fake, func(c *config.Config) {
+		delete(c.Monitoring.Disk, "root")
+		c.Monitoring.Disk["new"] = config.DiskConfig{Path: "/new", Threshold: 70}
+		c.Monitoring.Ping["bad"] = config.PingConfig{Address: "10.0.0.1"} // no amberThreshold: rejected
+	})
+
+	for range 2 { // every tick tries again
+		s.refreshState(ctx)
+		assert.NotNil(t, s.monitor.Get("disk_root"), "old monitors kept")
+		assert.Nil(t, s.monitor.Get("disk_new"), "nothing from the rejected config applied")
+		s.mu.Lock()
+		assert.Contains(t, s.config.Monitoring.Disk, "root")
+		assert.NotContains(t, s.config.Monitoring.Ping, "bad")
+		s.mu.Unlock()
+		changed, err := s.loader.Changed(ctx)
+		require.NoError(t, err)
+		assert.True(t, changed, "loader keeps the old version so the next tick retries")
+	}
+
+	// Once the stored config is fixed, the next refresh applies it.
+	otherInstance(t, fake, func(c *config.Config) { delete(c.Monitoring.Ping, "bad") })
+	s.refreshState(ctx)
+	assert.Nil(t, s.monitor.Get("disk_root"))
+	assert.NotNil(t, s.monitor.Get("disk_new"))
+}

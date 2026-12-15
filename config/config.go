@@ -504,6 +504,24 @@ func (l *Loader) Ready() error {
 	return nil
 }
 
+// State is what a loader knows about the stored config.
+type State struct {
+	data    []byte
+	version string
+	loaded  bool
+}
+
+// Snapshot returns the loader's state, for Restore.
+func (l *Loader) Snapshot() State {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return State{data: l.stored, version: l.version, loaded: l.loaded}
+}
+
+// Restore puts back a state from Snapshot. A caller that reloaded a config it
+// could not apply uses it, so Changed reports the change again next time.
+func (l *Loader) Restore(st State) { l.setState(st.data, st.version, st.loaded) }
+
 func (l *Loader) setState(data []byte, version string, loaded bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

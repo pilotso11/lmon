@@ -290,3 +290,36 @@ func TestStore_SeedConflictLoadsOther(t *testing.T) {
 	assert.Equal(t, 99, cfg.Monitoring.Interval)
 	require.NoError(t, l.Ready())
 }
+
+func TestStore_SnapshotRestore(t *testing.T) {
+	fake := objstoretest.New(t)
+	a := storeLoader(t, fake, seedYAML)
+	_, err := a.Load()
+	require.NoError(t, err)
+	snap := a.Snapshot()
+
+	otherInstanceSave(t, fake, 5)
+	_, err = a.Reload(t.Context())
+	require.NoError(t, err)
+	changed, err := a.Changed(t.Context())
+	require.NoError(t, err)
+	require.False(t, changed)
+
+	// The caller could not use what it reloaded: put the loader back.
+	a.Restore(snap)
+	changed, err = a.Changed(t.Context())
+	require.NoError(t, err)
+	assert.True(t, changed, "the next refresh tries again")
+
+	notLoaded := storeLoader(t, fake, "")
+	assert.ErrorIs(t, func() error { notLoaded.Restore(State{}); return notLoaded.Ready() }(), ErrNotLoaded)
+}
+
+func otherInstanceSave(t *testing.T, fake *objstoretest.Server, interval int) {
+	t.Helper()
+	l := storeLoader(t, fake, "")
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	cfg.Monitoring.Interval = interval
+	require.NoError(t, l.Save(cfg))
+}

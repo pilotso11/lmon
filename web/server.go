@@ -1261,7 +1261,7 @@ func (s *Server) handleRestartHealthcheckContainers(ctx context.Context) http.Ha
 
 // SetConfig applies the provided monitoring configuration to the server and monitoring service.
 // This includes system, disk, and healthcheck monitors, as well as the monitoring interval.
-// Returns an error if any monitor fails to initialize or add.
+// Returns an error if any monitor fails to initialize; then nothing is changed.
 func (s *Server) SetConfig(ctx context.Context, cfg config.MonitoringConfig) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1269,130 +1269,132 @@ func (s *Server) SetConfig(ctx context.Context, cfg config.MonitoringConfig) err
 	return err
 }
 
-// setConfigLocked applies cfg and returns the names of the monitors it
-// added. The caller holds s.mu.
+// setConfigLocked builds every monitor in cfg first and adds them only if all
+// of them could be built, so a config the mapper rejects changes nothing. It
+// returns the names of the monitors it added. The caller holds s.mu.
 func (s *Server) setConfigLocked(ctx context.Context, cfg config.MonitoringConfig) (map[string]bool, error) {
-	names := map[string]bool{}
-
-	// Update the allowed restart containers in the mapper
+	prevAllowed := s.mapper.AllowedRestartContainers
+	// Docker and healthcheck monitors read the allowed list when built.
 	s.mapper.AllowedRestartContainers = cfg.AllowedRestartContainers
-
-	cpu, err := s.mapper.NewCpu(ctx, cfg.System.CPU)
+	built, err := s.buildMonitors(ctx, cfg)
 	if err != nil {
+		s.mapper.AllowedRestartContainers = prevAllowed
+		for _, b := range built {
+			if closer, ok := b.m.(io.Closer); ok {
+				_ = closer.Close()
+			}
+		}
 		return nil, err
 	}
-	s.monitor.AddWithMaintenance(ctx, cpu, config.MaintenancePtr(cfg.System.CPU.Maintenance))
-	names[cpu.Name()] = true
-	log.Printf("Set CPU %v", cpu)
 
-	mem, err := s.mapper.NewMem(ctx, cfg.System.Memory)
-	if err != nil {
-		return nil, err
-	}
-	s.monitor.AddWithMaintenance(ctx, mem, config.MaintenancePtr(cfg.System.Memory.Maintenance))
-	names[mem.Name()] = true
-	log.Printf("Set MEM %v", mem)
-
-	for name, i := range cfg.Disk {
-		newDisk, err := s.mapper.NewDisk(ctx, name, i)
-		if err != nil {
-			return nil, err
-		}
-		s.monitor.AddWithMaintenance(ctx, newDisk, config.MaintenancePtr(i.Maintenance))
-		names[newDisk.Name()] = true
-		log.Printf("Added Disk %v", newDisk)
-	}
-
-	for name, i := range cfg.Healthcheck {
-		newHealth, err := s.mapper.NewHealthcheck(ctx, name, i)
-		if err != nil {
-			return nil, err
-		}
-		s.monitor.AddWithMaintenance(ctx, newHealth, config.MaintenancePtr(i.Maintenance))
-		names[newHealth.Name()] = true
-		log.Printf("Added Healthcheck %v", newHealth)
-	}
-
-	for name, i := range cfg.Ping {
-		if i.AmberThreshold <= 0 {
-			return nil, fmt.Errorf("Ping monitor '%s' missing required amberThreshold", name)
-		}
-		newPing, err := s.mapper.NewPing(ctx, name, i)
-		if err != nil {
-			return nil, err
-		}
-		s.monitor.AddWithMaintenance(ctx, newPing, config.MaintenancePtr(i.Maintenance))
-		names[newPing.Name()] = true
-		log.Printf("Added Ping %v", newPing)
-	}
-
-	for name, i := range cfg.Docker {
-		newDocker, err := s.mapper.NewDocker(ctx, name, i)
-		if err != nil {
-			return nil, err
-		}
-		s.monitor.AddWithMaintenance(ctx, newDocker, config.MaintenancePtr(i.Maintenance))
-		names[newDocker.Name()] = true
-		log.Printf("Added Docker %v", newDocker)
-	}
-
-	if s.config.Kubernetes.Enabled {
-		if err := s.addK8sMonitors(ctx, cfg, names); err != nil {
-			return nil, err
-		}
+	names := make(map[string]bool, len(built))
+	for _, b := range built {
+		s.monitor.AddWithMaintenance(ctx, b.m, b.mc)
+		names[b.m.Name()] = true
+		log.Printf("Added %s", b.m.Name())
 	}
 
 	// Set the monitoring interval to trigger the initial checks.
 	s.monitor.SetPeriod(ctx, time.Duration(cfg.Interval)*time.Second, 0)
 
 	log.Printf("Configuration applied")
-
 	return names, nil
 }
 
-// addK8sMonitors adds the Kubernetes monitors from cfg and records their
-// names. The caller holds s.mu.
-func (s *Server) addK8sMonitors(ctx context.Context, cfg config.MonitoringConfig, names map[string]bool) error {
+// builtMonitor is a monitor made from config but not yet in the service.
+type builtMonitor struct {
+	m  monitors.Monitor
+	mc *config.MaintenanceConfig
+}
+
+// buildMonitors makes the monitors in cfg without touching the service. On
+// error it returns the monitors built so far, for the caller to close. The
+// caller holds s.mu.
+func (s *Server) buildMonitors(ctx context.Context, cfg config.MonitoringConfig) ([]builtMonitor, error) {
+	var built []builtMonitor
+	add := func(m monitors.Monitor, mc *config.MaintenanceConfig) {
+		built = append(built, builtMonitor{m: m, mc: mc})
+	}
+
+	cpu, err := s.mapper.NewCpu(ctx, cfg.System.CPU)
+	if err != nil {
+		return built, err
+	}
+	add(cpu, config.MaintenancePtr(cfg.System.CPU.Maintenance))
+
+	mem, err := s.mapper.NewMem(ctx, cfg.System.Memory)
+	if err != nil {
+		return built, err
+	}
+	add(mem, config.MaintenancePtr(cfg.System.Memory.Maintenance))
+
+	for name, i := range cfg.Disk {
+		m, err := s.mapper.NewDisk(ctx, name, i)
+		if err != nil {
+			return built, err
+		}
+		add(m, config.MaintenancePtr(i.Maintenance))
+	}
+
+	for name, i := range cfg.Healthcheck {
+		m, err := s.mapper.NewHealthcheck(ctx, name, i)
+		if err != nil {
+			return built, err
+		}
+		add(m, config.MaintenancePtr(i.Maintenance))
+	}
+
+	for name, i := range cfg.Ping {
+		if i.AmberThreshold <= 0 {
+			return built, fmt.Errorf("Ping monitor '%s' missing required amberThreshold", name)
+		}
+		m, err := s.mapper.NewPing(ctx, name, i)
+		if err != nil {
+			return built, err
+		}
+		add(m, config.MaintenancePtr(i.Maintenance))
+	}
+
+	for name, i := range cfg.Docker {
+		m, err := s.mapper.NewDocker(ctx, name, i)
+		if err != nil {
+			return built, err
+		}
+		add(m, config.MaintenancePtr(i.Maintenance))
+	}
+
+	if !s.config.Kubernetes.Enabled {
+		return built, nil
+	}
 	for name, i := range cfg.K8sEvents {
 		m, err := s.mapper.NewK8sEvents(ctx, name, i)
 		if err != nil {
-			return err
+			return built, err
 		}
-		s.monitor.Add(ctx, m)
-		names[m.Name()] = true
-		log.Printf("Added K8s Events %v", m)
+		add(m, nil)
 	}
-
 	for name, i := range cfg.K8sNodes {
 		m, err := s.mapper.NewK8sNodes(ctx, name, i)
 		if err != nil {
-			return err
+			return built, err
 		}
-		s.monitor.Add(ctx, m)
-		names[m.Name()] = true
-		log.Printf("Added K8s Nodes %v", m)
+		add(m, nil)
 	}
-
 	for name, i := range cfg.K8sService {
 		m, err := s.mapper.NewK8sService(ctx, name, i)
 		if err != nil {
-			return err
+			return built, err
 		}
-		s.monitor.Add(ctx, m)
-		names[m.Name()] = true
-		log.Printf("Added K8s Service %v", m)
+		add(m, nil)
 	}
-
 	for name, i := range cfg.K8sCNPG {
 		m, err := s.mapper.NewK8sCNPG(ctx, name, i)
 		if err != nil {
-			return err
+			return built, err
 		}
-		s.monitor.Add(ctx, m)
-		names[m.Name()] = true
-		log.Printf("Added K8s CNPG %v", m)
+		add(m, nil)
 	}
-	return nil
+	return built, nil
 }
 
 // closeMonitor releases a monitor's resources, e.g. Docker client connections.
@@ -1412,9 +1414,11 @@ func (s *Server) replaceConfigLocked(ctx context.Context, cfg *config.Config) er
 	if cfg.Web != s.config.Web {
 		log.Printf("config: web address changed to %s:%d; restart lmon to use it", cfg.Web.Host, cfg.Web.Port)
 	}
-	s.config = cfg
+	old := s.config
+	s.config = cfg // k8s monitors are built when cfg enables them
 	keep, err := s.setConfigLocked(ctx, cfg.Monitoring)
 	if err != nil {
+		s.config = old
 		return err
 	}
 	for _, name := range s.monitor.Names() {
@@ -1434,13 +1438,19 @@ func (s *Server) replaceConfigLocked(ctx context.Context, cfg *config.Config) er
 }
 
 // reloadConfigLocked reads the stored config and makes it the running one.
-// The caller holds s.mu.
+// If the config can't be applied, the loader is put back, so the next
+// refresh tries again. The caller holds s.mu.
 func (s *Server) reloadConfigLocked(ctx context.Context) error {
+	snap := s.loader.Snapshot()
 	cfg, err := s.loader.Reload(ctx)
 	if err != nil {
 		return err
 	}
-	return s.replaceConfigLocked(ctx, cfg)
+	if err := s.replaceConfigLocked(ctx, cfg); err != nil {
+		s.loader.Restore(snap)
+		return fmt.Errorf("can't apply the stored config: %w", err)
+	}
+	return nil
 }
 
 // StartStateRefresh checks the state store every interval for changes by
