@@ -173,14 +173,14 @@ func TestSetupAuth(t *testing.T) {
 	t.Run("off without admin", func(t *testing.T) {
 		t.Setenv("LMON_ADMIN_EMAIL", "")
 		s, _ := web.StartTestServer(ctx, t, "")
-		require.NoError(t, setupAuth(s))
+		require.NoError(t, setupAuthState(ctx, s, nil))
 	})
 
 	t.Run("on with admin", func(t *testing.T) {
 		t.Setenv("LMON_ADMIN_EMAIL", "admin@example.com")
 		t.Setenv("LMON_USERS_FILE", filepath.Join(t.TempDir(), "users.json"))
 		s, _ := web.StartTestServer(ctx, t, "")
-		require.NoError(t, setupAuth(s))
+		require.NoError(t, setupAuthState(ctx, s, nil))
 		s.Start(ctx)
 		res, _ := web.GetTestRequest(ctx, t, s, "/healthz")
 		assert.Equal(t, http.StatusOK, res.StatusCode)
@@ -194,7 +194,7 @@ func TestSetupAuth(t *testing.T) {
 		t.Setenv("LMON_ADMIN_EMAIL", "admin@example.com")
 		t.Setenv("LMON_USERS_FILE", path)
 		s, _ := web.StartTestServer(ctx, t, "")
-		assert.Error(t, setupAuth(s))
+		assert.Error(t, setupAuthState(ctx, s, nil))
 	})
 }
 

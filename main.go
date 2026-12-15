@@ -261,12 +261,6 @@ func startAggregator(ctx context.Context, cfg *config.Config, l *config.Loader, 
 // defaultUsersFile is where the users file lives unless LMON_USERS_FILE says otherwise.
 const defaultUsersFile = "/var/lib/lmon/users.json"
 
-// setupAuth turns on logins when LMON_ADMIN_EMAIL is set, with users in a
-// local file.
-func setupAuth(server *web.Server) error {
-	return setupAuthState(context.Background(), server, nil)
-}
-
 // setupAuthState turns on logins when LMON_ADMIN_EMAIL is set. Users live in
 // the state store when there is one, else in LMON_USERS_FILE. A users file
 // that can't be read is an error, so lmon doesn't start with nobody allowed
