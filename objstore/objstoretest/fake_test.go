@@ -137,3 +137,17 @@ func TestFake_FailPutsAfter(t *testing.T) {
 	_, err = c.Put(t.Context(), "b", []byte("x"), "")
 	assert.NoError(t, err)
 }
+
+func TestFake_CreateBeforePut(t *testing.T) {
+	s := New(t)
+	c := s.Client()
+	s.CreateBeforePut(2, "k", []byte("theirs"))
+	_, err := c.Put(t.Context(), "other", []byte("x"), "")
+	require.NoError(t, err, "the first PUT is not affected")
+	_, ok := s.Object("k")
+	assert.False(t, ok)
+	_, err = c.Put(t.Context(), "k", []byte("mine"), "")
+	assert.ErrorIs(t, err, objstore.ErrConflict, "the object appeared just before the create")
+	data, _ := s.Object("k")
+	assert.Equal(t, "theirs", string(data))
+}

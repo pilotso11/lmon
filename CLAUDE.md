@@ -117,7 +117,7 @@ This repository supports MCP (Model Context Protocol) integrations for enhanced 
    - **objstore.go** - `Client` for single objects in S3/R2 (standard library only): `Get`, conditional `Put` (`If-Match`, `If-None-Match: *`), `ErrNotFound`/`ErrConflict`/`ErrNotLoaded`
    - **sign.go** - AWS Signature Version 4, tested against the AWS documentation example
    - `Backend` interface (Load/Save with an ETag version): `auth.Store` and `config.Loader` write through it; the file backend is used when no store is set
-   - **objstoretest/** - fake S3 server (`httptest`) with ETags, conditional PUTs, `Fail` and `ConflictNext`; use it in tests of every package
+   - **objstoretest/** - fake S3 server (`httptest`) with ETags and conditional PUTs; switches `Fail`, `FailMethod`, `FailPutsAfter`, `ConflictNext`, `CreateBeforePut`, `Delay`, plus `SetObject`/`DeleteObject` to act as another instance; use it in tests of every package
    - `web.Server.StartStateRefresh` reloads users and applies a changed config; UI config changes go through `Server.change`, which retries once after `ErrConflict` and undoes a change it could not save
    - Never call the store while holding `Server.mu`: changes and refreshes serialise on `Server.changeMu`, apply in memory under `mu`, and save or reload without it
    - A config is applied all at once (`setConfigLocked` builds every changed monitor before adding any) and only monitors whose config changed are rebuilt; `monitors.Service.Add` closes the monitor it replaces

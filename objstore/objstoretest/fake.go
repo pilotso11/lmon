@@ -34,10 +34,14 @@ type Server struct {
 	conflicts int
 	delay     time.Duration
 	requests  int
-	// putsLeft PUTs are handled normally, then PUTs return putFail; only
-	// while putFail is set.
+	// While putFail is set, putsLeft PUTs are handled normally and later
+	// PUTs return putFail.
 	putsLeft int
 	putFail  int
+	// create, if set, is written just before the createAt-th PUT from now.
+	createAt   int
+	createKey  string
+	createData []byte
 }
 
 func New(t testing.TB) *Server {
@@ -82,11 +86,19 @@ func (s *Server) Requests() int {
 }
 
 // FailPutsAfter lets the next n PUTs through and makes every later PUT
-// return code. 0 turns it off.
+// return code; n 0 fails every PUT. A code of 0 turns it off.
 func (s *Server) FailPutsAfter(n, code int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.putsLeft, s.putFail = n, code
+}
+
+// CreateBeforePut writes data at key just before the n-th PUT from now is
+// handled, as another instance writing between this one's requests.
+func (s *Server) CreateBeforePut(n int, key string, data []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.createAt, s.createKey, s.createData = n, Bucket+"/"+Prefix+key, data
 }
 
 // ConflictNext makes the next n PUTs return 412 as if another writer won.
@@ -157,6 +169,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", ETag(cur))
 		_, _ = w.Write(cur)
 	case http.MethodPut:
+		if s.createAt > 0 {
+			if s.createAt--; s.createAt == 0 {
+				s.objects[s.createKey] = s.createData
+				cur, exists = s.createData, true
+			}
+		}
 		if s.putFail != 0 {
 			if s.putsLeft == 0 {
 				writeError(w, s.putFail, "InternalError")

@@ -606,6 +606,19 @@ func TestStoredConfigDeletedWhileRunning(t *testing.T) {
 	for _, want := range []string{"/mine\n", "/mine2", "/mine3", "path: /\n"} {
 		assert.Contains(t, string(stored), want)
 	}
+
+	// Deleted, then another instance recreates it just before this node's
+	// create. The create-only save conflicts: the change is undone and 409
+	// returned; the other instance's object is kept and a refresh applies it.
+	fake.DeleteObject("config.yaml")
+	theirs := "monitoring:\n  interval: 60\n  disk:\n    other:\n      path: /other\n      threshold: 70\n"
+	fake.CreateBeforePut(2, "config.yaml", []byte(theirs)) // PUT 1: If-Match on the deleted object; PUT 2: the create
+	res, _ = PostTestRequest(ctx, t, s, "/api/config/disk/mine4", config.DiskConfig{Path: "/mine4", Threshold: 75})
+	assert.Equal(t, http.StatusConflict, res.StatusCode)
+	assert.Nil(t, s.monitor.Get("disk_mine4"), "the unsaved change is undone")
+	assert.Equal(t, theirs, string(mustStored(t, fake)), "the other instance's object is not overwritten")
+	s.refreshState(ctx)
+	assert.NotNil(t, s.monitor.Get("disk_other"), "a refresh applies the other instance's config")
 }
 
 func TestUIChangeReplacesUnusableStoredConfig(t *testing.T) {
