@@ -1623,9 +1623,10 @@ func (s *Server) refreshState(ctx context.Context) {
 		}
 		log.Printf("refresh config: %v", err)
 		var bad *config.BadStoredError
-		if errors.As(err, &bad) && s.loader.Unusable() {
-			// Still on the local file: try the store again when it changes,
-			// not on every tick.
+		if errors.As(err, &bad) {
+			// Try the store again when it changes, not on every tick. The
+			// next change made here replaces the unusable stored config.
+			log.Printf("config: keeping the running config until the stored config changes or a change made here replaces it")
 			s.loader.UseVersion(bad.Version)
 		}
 		return

@@ -940,15 +940,14 @@ func (l *Loader) saveToStore() error {
 	if err != nil {
 		return fmt.Errorf("error saving config: %w", err)
 	}
-	buf := bytes.NewBuffer(data)
 	l.mu.Lock()
 	version := l.version
 	l.mu.Unlock()
-	newVersion, err := l.store.Save(context.Background(), buf.Bytes(), version)
+	newVersion, err := l.store.Save(context.Background(), data, version)
 	if err != nil {
 		return fmt.Errorf("error saving config: %w", err)
 	}
-	l.setState(buf.Bytes(), newVersion, true)
+	l.setState(data, newVersion, true)
 	return nil
 }
 

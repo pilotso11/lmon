@@ -254,7 +254,10 @@ func TestRefreshRejectedConfigLeavesNodeUnchanged(t *testing.T) {
 		c.Monitoring.Ping["bad"] = config.PingConfig{Address: "10.0.0.1"} // no amberThreshold: rejected
 	})
 
-	for range 2 { // every tick tries again
+	var buf common.AtomicWriter
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	for range 3 { // the rejected version is tried once, not every tick
 		s.refreshState(ctx)
 		assert.NotNil(t, s.monitor.Get("disk_root"), "old monitors kept")
 		assert.Nil(t, s.monitor.Get("disk_new"), "nothing from the rejected config applied")
@@ -264,8 +267,10 @@ func TestRefreshRejectedConfigLeavesNodeUnchanged(t *testing.T) {
 		s.mu.Unlock()
 		changed, err := s.loader.Changed(ctx)
 		require.NoError(t, err)
-		assert.True(t, changed, "loader keeps the old version so the next tick retries")
+		assert.False(t, changed, "the rejected version is remembered")
 	}
+	log.SetOutput(prev)
+	assert.Equal(t, 1, strings.Count(buf.String(), "missing required amberThreshold"), "logged once: %s", buf.String())
 
 	// Once the stored config is fixed, the next refresh applies it.
 	otherInstance(t, fake, func(c *config.Config) { delete(c.Monitoring.Ping, "bad") })
