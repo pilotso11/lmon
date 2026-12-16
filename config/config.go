@@ -606,7 +606,7 @@ func (l *Loader) localValue(key string) string {
 
 // SetFromUI records that value for a secret key was set in the UI, so the
 // Saves of the change in progress write it as set. A value from the
-// environment, or the default webhook URL, is still never written.
+// environment is still never written.
 func (l *Loader) SetFromUI(key, value string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -625,10 +625,10 @@ func (l *Loader) ClearFromUI() {
 }
 
 // storedSecret decides what the store gets for a secret key. A value this
-// node has from the environment, or the default webhook URL, is never
-// written: the store keeps its own value (stored) instead. A value from the
-// local file is not written either, unless the change in progress set it in
-// the UI (SetFromUI). Any other running value is written. "" means leave the
+// node has from the environment is never written: the store keeps its own
+// value (stored) instead. A value from the local file, or the default webhook
+// URL, is not written either, unless the change in progress set it in the UI
+// (SetFromUI). Any other running value is written. "" means leave the
 // key out.
 func (l *Loader) storedSecret(key, running, stored string) string {
 	local := ""
@@ -640,14 +640,14 @@ func (l *Loader) storedSecret(key, running, stored string) string {
 	if local != "" && running == local {
 		return stored
 	}
-	if key == "webhook.url" && running == defaultWebhookURL {
-		return stored // a default nobody set would override other nodes' URLs
-	}
 	l.mu.Lock()
 	ui, fromUI := l.fromUI[key]
 	l.mu.Unlock()
 	if fromUI && ui == running {
 		return running // set in the UI: write it even if the local file has it
+	}
+	if key == "webhook.url" && running == defaultWebhookURL {
+		return stored // a default nobody set would override other nodes' URLs
 	}
 	if local == "" {
 		if file := l.localValue(key); file != "" && running == file {

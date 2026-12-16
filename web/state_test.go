@@ -175,6 +175,24 @@ func TestUIWebhookRetriedAfterConflict(t *testing.T) {
 	assert.Contains(t, string(stored), "https://hooks.example/new", "kept the other instance's URL")
 }
 
+func TestUIWebhookLocalURLRetriedAfterConflict(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	const local, other = "https://hooks.example/local", "https://hooks.example/other"
+	fake := objstoretest.New(t)
+	fake.SetObject("config.yaml", []byte(stateSeed))
+	s, err := startStateServerWith(ctx, t, fake, stateSeed+"webhook:\n  url: "+local+"\n", nil)
+	require.NoError(t, err)
+	s.Start(ctx)
+
+	otherInstance(t, fake, func(c *config.Config) { c.Webhook.URL = other })
+	res, body := PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: true, URL: local})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	stored := string(mustStored(t, fake))
+	assert.Contains(t, stored, "url: "+local, "the retried save still writes the URL set in the UI")
+	assert.NotContains(t, stored, other)
+}
+
 func TestRefreshReloadsUsers(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

@@ -584,13 +584,16 @@ func TestStore_SetFromUI(t *testing.T) {
 	assert.Contains(t, stored, "file-token", "the store keeps its own value")
 }
 
-func TestStore_SetFromUIDefaultURLNotWritten(t *testing.T) {
+func TestStore_DefaultURLWrittenOnlyFromUI(t *testing.T) {
 	fake := objstoretest.New(t)
 	l := storeLoader(t, fake, secretLocal)
 	cfg, err := loadAndSeed(t, l)
 	require.NoError(t, err)
 	cfg.Webhook.URL = defaultWebhookURL
+	require.NoError(t, l.Save(cfg))
+	assert.NotContains(t, string(mustObject(t, fake)), defaultWebhookURL, "a default nobody set is not written")
+
 	l.SetFromUI("webhook.url", cfg.Webhook.URL)
 	require.NoError(t, l.Save(cfg))
-	assert.NotContains(t, string(mustObject(t, fake)), defaultWebhookURL)
+	assert.Contains(t, string(mustObject(t, fake)), defaultWebhookURL, "set in the UI: written")
 }
