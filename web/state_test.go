@@ -1168,3 +1168,84 @@ func TestChangeNotReappliedOverUnusableStoredConfig(t *testing.T) {
 	assert.Equal(t, 1, calls, "applied once")
 	assert.Contains(t, string(mustStored(t, fake)), "title: changed")
 }
+
+// A URL set in the UI is written as requested, even when it equals this
+// node's local file value.
+func TestUIWebhookURLEqualToLocalValueIsStored(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	const local, stored = "https://hooks.example/local", "https://hooks.example/stored"
+	fake := objstoretest.New(t)
+	fake.SetObject("config.yaml", []byte(stateSeed+"webhook:\n  enabled: true\n  url: "+stored+"\n"))
+	s, err := startStateServerWith(ctx, t, fake, stateSeed+"webhook:\n  url: "+local+"\n", nil)
+	require.NoError(t, err)
+	s.Start(ctx)
+	s.mu.Lock()
+	require.Equal(t, stored, s.config.Webhook.URL, "the stored URL wins over the local one")
+	s.mu.Unlock()
+
+	res, body := PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: true, URL: local})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	assert.Contains(t, string(mustStored(t, fake)), "url: "+local, "written as requested")
+
+	otherInstance(t, fake, func(c *config.Config) { c.Monitoring.Interval = 45 })
+	s.refreshState(ctx)
+	s.mu.Lock()
+	assert.Equal(t, local, s.config.Webhook.URL, "kept after a reload")
+	s.mu.Unlock()
+	assert.Contains(t, string(mustStored(t, fake)), "url: "+local)
+}
+
+func TestSettingsWarnsWhenUsersNotLoaded(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+	fake.SetObject("users.json", []byte("{"))
+	store, err := auth.NewObjectStore(ctx, fake.Client().Object("users.json"), "users.json", testAdmin, "")
+	require.NoError(t, err, "a bad users object does not stop lmon")
+	s.SetAuth(store)
+
+	rec := do(t, s, http.MethodGet, "/config", testAdmin, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), `id="users-load-error"`)
+	assert.Regexp(t, `id="add-user-fields"[^>]* disabled`, rec.Body.String())
+
+	fake.SetObject("users.json", []byte(`{"users":[]}`))
+	s.refreshState(ctx)
+	rec = do(t, s, http.MethodGet, "/config", testAdmin, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	assert.NotContains(t, body, `id="users-load-error"`)
+	assert.NotContains(t, body, `id="users-refresh-error"`)
+	assert.NotRegexp(t, `id="add-user-fields"[^>]* disabled`, body)
+
+	// Loaded, then a refresh fails: a lighter warning, and the form stays on.
+	fake.SetObject("users.json", []byte("{"))
+	s.refreshState(ctx)
+	rec = do(t, s, http.MethodGet, "/config", testAdmin, nil)
+	body = rec.Body.String()
+	assert.Contains(t, body, `id="users-refresh-error"`)
+	assert.NotRegexp(t, `id="add-user-fields"[^>]* disabled`, body)
+}
+
+func TestFailedUIWebhookChangeDoesNotLeakLocalURL(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	const local = "https://hooks.example/local"
+	fake := objstoretest.New(t)
+	fake.SetObject("config.yaml", []byte(stateSeed))
+	s, err := startStateServerWith(ctx, t, fake, stateSeed+"webhook:\n  url: "+local+"\n", nil)
+	require.NoError(t, err)
+	s.Start(ctx)
+
+	fake.FailMethod(http.MethodPut, http.StatusServiceUnavailable)
+	res, body := PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: true, URL: local})
+	require.NotEqual(t, http.StatusOK, res.StatusCode, body)
+	fake.FailMethod(http.MethodPut, 0)
+
+	// An unrelated change later must not write this node's local URL.
+	res, body = PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: false})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	assert.NotContains(t, string(mustStored(t, fake)), local)
+}

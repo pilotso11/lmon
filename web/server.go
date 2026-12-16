@@ -822,6 +822,9 @@ func (e statusError) Error() string { return e.msg }
 func (s *Server) change(ctx context.Context, w http.ResponseWriter, failCode int, apply func() error) {
 	s.changeMu.Lock()
 	defer s.changeMu.Unlock()
+	// A secret apply marks as set in the UI counts for this change's Saves
+	// only, so a change that fails can't get it written later.
+	defer s.loader.ClearFromUI()
 	if err := s.loader.Ready(); err != nil {
 		writeSaveError(w, err)
 		return
@@ -1023,6 +1026,9 @@ func (s *Server) handleUpdateWebhook(ctx context.Context) http.HandlerFunc {
 			if keepURL {
 				// Read at apply time: after a reload the stored URL may be new.
 				wh.URL = s.config.Webhook.URL
+			} else {
+				// Stored as set, even if it equals this node's local value.
+				s.loader.SetFromUI("webhook.url", wh.URL)
 			}
 			s.config.Webhook = wh
 			return nil

@@ -329,6 +329,9 @@ config and the users in an S3-compatible store (for example Cloudflare R2), set:
 - If the store can't be reached at start, lmon runs on the local config file
   and only `LMON_ADMIN_EMAIL` can sign in. Changes return 503 until a refresh
   reads the store.
+- The same happens if the users object can't be loaded, or is missing and the
+  `LMON_USERS_FILE` that would seed it is invalid. The Users card on the
+  settings page shows the error and the add form is off until the users load.
 - If the store holds a config lmon can't read or apply at start, lmon runs on
   the local config file. A refresh keeps trying the stored config, and the
   next change in the UI replaces it.
