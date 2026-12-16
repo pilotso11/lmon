@@ -146,7 +146,13 @@ func TestNav_HidesConfigurationForViewers(t *testing.T) {
 
 	rec = do(t, s, "GET", "/config", testAdmin, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
-	assert.Contains(t, rec.Body.String(), `id="users-card"`)
+	body := rec.Body.String()
+	assert.Contains(t, body, `id="users-card"`)
+	// The file store is loaded: no warning, and the add form is on.
+	assert.NotContains(t, body, `id="users-load-error"`)
+	assert.NotContains(t, body, `id="users-refresh-error"`)
+	assert.Contains(t, body, `id="add-user-fields"`)
+	assert.NotRegexp(t, `id="add-user-fields"[^>]* disabled`, body)
 }
 
 func TestNav_UnchangedWhenLoginsOff(t *testing.T) {
