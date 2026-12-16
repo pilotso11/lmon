@@ -122,3 +122,18 @@ func TestFake_RejectsBadRequests(t *testing.T) {
 		})
 	}
 }
+
+func TestFake_FailPutsAfter(t *testing.T) {
+	s := New(t)
+	c := s.Client()
+	s.FailPutsAfter(1, http.StatusInternalServerError)
+	_, err := c.Put(t.Context(), "a", []byte("x"), "")
+	require.NoError(t, err, "the first PUT goes through")
+	_, err = c.Put(t.Context(), "b", []byte("x"), "")
+	assert.ErrorContains(t, err, "500")
+	_, _, err = c.Get(t.Context(), "a")
+	assert.NoError(t, err, "GETs are not affected")
+	s.FailPutsAfter(0, 0)
+	_, err = c.Put(t.Context(), "b", []byte("x"), "")
+	assert.NoError(t, err)
+}

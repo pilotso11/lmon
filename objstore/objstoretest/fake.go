@@ -34,6 +34,10 @@ type Server struct {
 	conflicts int
 	delay     time.Duration
 	requests  int
+	// putsLeft PUTs are handled normally, then PUTs return putFail; only
+	// while putFail is set.
+	putsLeft int
+	putFail  int
 }
 
 func New(t testing.TB) *Server {
@@ -75,6 +79,14 @@ func (s *Server) Requests() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.requests
+}
+
+// FailPutsAfter lets the next n PUTs through and makes every later PUT
+// return code. 0 turns it off.
+func (s *Server) FailPutsAfter(n, code int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.putsLeft, s.putFail = n, code
 }
 
 // ConflictNext makes the next n PUTs return 412 as if another writer won.
@@ -145,6 +157,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", ETag(cur))
 		_, _ = w.Write(cur)
 	case http.MethodPut:
+		if s.putFail != 0 {
+			if s.putsLeft == 0 {
+				writeError(w, s.putFail, "InternalError")
+				return
+			}
+			s.putsLeft--
+		}
 		body, _ := io.ReadAll(r.Body)
 		sum := sha256.Sum256(body)
 		if r.Header.Get("X-Amz-Content-Sha256") != hex.EncodeToString(sum[:]) {

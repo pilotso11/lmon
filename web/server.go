@@ -837,12 +837,14 @@ func (s *Server) change(ctx context.Context, w http.ResponseWriter, failCode int
 		log.Printf("change: the stored config changed; reloading and applying the change again")
 		err = s.reloadConfig(ctx)
 		var bad *config.BadStoredError
+		reapply := true
 		switch {
 		case errors.Is(err, config.ErrStoredMissing):
-			// Deleted: the change is applied to the running config and the
-			// save below creates the object.
-			base = s.runningConfig()
-			err = nil
+			// Deleted: nothing was reloaded, so the running config still has
+			// the change and cfg is current. Saving it creates the object.
+			// base stays the pre-change config, so a failed save undoes it.
+			reapply = false
+			err = s.loader.Save(cfg)
 		case errors.As(err, &bad):
 			// Refusing every change until someone fixes the store by hand
 			// would leave the UI stuck, so replace it with what runs here.
@@ -852,7 +854,7 @@ func (s *Server) change(ctx context.Context, w http.ResponseWriter, failCode int
 		case err == nil:
 			base = s.runningConfig()
 		}
-		if err == nil {
+		if err == nil && reapply {
 			if cfg, err = s.applyChange(apply); err != nil {
 				s.revert(ctx, base)
 				writeApplyError(w, failCode, err)

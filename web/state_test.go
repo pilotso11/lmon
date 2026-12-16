@@ -946,3 +946,29 @@ func TestUnusableThenDeletedKeepsRunningConfig(t *testing.T) {
 	assert.Contains(t, stored, "path: /\n", "recreated with the running monitors")
 	assert.Contains(t, stored, "/mine")
 }
+
+// The object is deleted, so the save conflicts; the create that follows
+// fails. The change must be undone, not kept in memory.
+func TestUIChangeUndoneWhenRecreatingDeletedObjectFails(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+	s.Start(ctx)
+
+	fake.DeleteObject("config.yaml")
+	fake.FailPutsAfter(1, http.StatusInternalServerError) // If-Match PUT -> 404 conflict; create -> 500
+	res, _ := PostTestRequest(ctx, t, s, "/api/config/disk/mine", config.DiskConfig{Path: "/mine", Threshold: 75})
+	assert.Equal(t, http.StatusInternalServerError, res.StatusCode)
+	assert.Nil(t, s.monitor.Get("disk_mine"), "the unsaved change is undone")
+	s.mu.Lock()
+	assert.NotContains(t, s.config.Monitoring.Disk, "mine")
+	s.mu.Unlock()
+	_, ok := fake.Object("config.yaml")
+	assert.False(t, ok)
+
+	fake.FailPutsAfter(0, 0)
+	res, body := PostTestRequest(ctx, t, s, "/api/config/disk/mine", config.DiskConfig{Path: "/mine", Threshold: 75})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	assert.Contains(t, string(mustStored(t, fake)), "/mine")
+}
