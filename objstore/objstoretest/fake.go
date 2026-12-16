@@ -159,57 +159,75 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := strings.TrimPrefix(r.URL.Path, "/")
-	cur, exists := s.objects[key]
 	switch r.Method {
 	case http.MethodGet:
-		if !exists {
-			writeError(w, http.StatusNotFound, "NoSuchKey")
-			return
-		}
-		w.Header().Set("ETag", ETag(cur))
-		_, _ = w.Write(cur)
+		s.get(w, key)
 	case http.MethodPut:
-		if s.createAt > 0 {
-			if s.createAt--; s.createAt == 0 {
-				s.objects[s.createKey] = s.createData
-				cur, exists = s.createData, true
-			}
-		}
-		if s.putFail != 0 {
-			if s.putsLeft == 0 {
-				writeError(w, s.putFail, "InternalError")
-				return
-			}
-			s.putsLeft--
-		}
-		body, _ := io.ReadAll(r.Body)
-		sum := sha256.Sum256(body)
-		if r.Header.Get("X-Amz-Content-Sha256") != hex.EncodeToString(sum[:]) {
-			writeError(w, http.StatusBadRequest, "XAmzContentSHA256Mismatch")
-			return
-		}
-		if s.conflicts > 0 {
-			s.conflicts--
-			writeError(w, http.StatusPreconditionFailed, "PreconditionFailed")
-			return
-		}
-		if r.Header.Get("If-None-Match") == "*" && exists {
-			writeError(w, http.StatusPreconditionFailed, "PreconditionFailed")
-			return
-		}
-		if m := r.Header.Get("If-Match"); m != "" {
-			if !exists {
-				writeError(w, http.StatusNotFound, "NoSuchKey")
-				return
-			}
-			if m != ETag(cur) {
-				writeError(w, http.StatusPreconditionFailed, "PreconditionFailed")
-				return
-			}
-		}
-		s.objects[key] = body
-		w.Header().Set("ETag", ETag(body))
+		s.put(w, r, key)
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "MethodNotAllowed")
 	}
+}
+
+// get serves a GET. The caller holds s.mu.
+func (s *Server) get(w http.ResponseWriter, key string) {
+	cur, exists := s.objects[key]
+	if !exists {
+		writeError(w, http.StatusNotFound, "NoSuchKey")
+		return
+	}
+	w.Header().Set("ETag", ETag(cur))
+	_, _ = w.Write(cur)
+}
+
+// put serves a PUT, after the switches that act on PUTs. The caller holds s.mu.
+func (s *Server) put(w http.ResponseWriter, r *http.Request, key string) {
+	if s.createAt > 0 {
+		if s.createAt--; s.createAt == 0 {
+			s.objects[s.createKey] = s.createData
+		}
+	}
+	if s.putFail != 0 {
+		if s.putsLeft == 0 {
+			writeError(w, s.putFail, "InternalError")
+			return
+		}
+		s.putsLeft--
+	}
+	body, _ := io.ReadAll(r.Body)
+	sum := sha256.Sum256(body)
+	if r.Header.Get("X-Amz-Content-Sha256") != hex.EncodeToString(sum[:]) {
+		writeError(w, http.StatusBadRequest, "XAmzContentSHA256Mismatch")
+		return
+	}
+	if s.conflicts > 0 {
+		s.conflicts--
+		writeError(w, http.StatusPreconditionFailed, "PreconditionFailed")
+		return
+	}
+	if status, code := s.precondition(r, key); status != 0 {
+		writeError(w, status, code)
+		return
+	}
+	s.objects[key] = body
+	w.Header().Set("ETag", ETag(body))
+}
+
+// precondition checks If-None-Match: * and If-Match against the object at
+// key, as S3 does. It returns 0 when the PUT may go ahead.
+func (s *Server) precondition(r *http.Request, key string) (int, string) {
+	cur, exists := s.objects[key]
+	if r.Header.Get("If-None-Match") == "*" && exists {
+		return http.StatusPreconditionFailed, "PreconditionFailed"
+	}
+	m := r.Header.Get("If-Match")
+	switch {
+	case m == "":
+		return 0, ""
+	case !exists:
+		return http.StatusNotFound, "NoSuchKey"
+	case m != ETag(cur):
+		return http.StatusPreconditionFailed, "PreconditionFailed"
+	}
+	return 0, ""
 }
