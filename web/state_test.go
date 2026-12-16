@@ -799,3 +799,69 @@ func TestSeededConfigLeavesWebhookURLLocalButWorking(t *testing.T) {
 		t.Fatal("webhook not sent to the URL from the local file")
 	}
 }
+
+func TestLocalWebhookURLSurvivesSaveAndReload(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	hits := make(chan string, 10)
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits <- r.URL.Path }))
+	defer hook.Close()
+	expectHit := func(path string) {
+		t.Helper()
+		select {
+		case got := <-hits:
+			assert.Equal(t, path, got)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("no webhook to %s", path)
+		}
+	}
+
+	t.Setenv("LMON_WEB_PORT", "0")
+	t.Setenv("LMON_WEB_HOST", "127.0.0.1")
+	dir := t.TempDir()
+	local := stateSeed + "webhook:\n  enabled: true\n  url: " + hook.URL + "/local\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(local), 0o600))
+	fake := objstoretest.New(t)
+	l := config.NewLoader("config.yaml", []string{dir})
+	l.SetStore(fake.Client().Object("config.yaml"))
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	mon := monitors.NewService(ctx, time.Hour, time.Second, nil)
+	s, err := NewServerWithContext(ctx, cfg, l, mon, mapper.NewMapper(NewMockImplementations(&MockWebhookHandler{})))
+	require.NoError(t, err)
+	s.Start(ctx)
+
+	res, body := PostTestRequest(ctx, t, s, "/api/config/interval", map[string]int{"Interval": 30})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	otherInstance(t, fake, func(c *config.Config) { c.Monitoring.Interval = 45 })
+	s.refreshState(ctx)
+
+	stored := string(mustStored(t, fake))
+	assert.Contains(t, stored, "interval: 45", "the other instance's change was applied")
+	assert.NotContains(t, stored, hook.URL)
+	assert.NotContains(t, stored, "url:", "no empty or default URL written either")
+	s.mu.Lock()
+	assert.Equal(t, hook.URL+"/local", s.config.Webhook.URL)
+	s.mu.Unlock()
+	s.SendWebhook("after reload")
+	expectHit("/local")
+
+	// A URL set in the UI is stored and survives a reload here and elsewhere.
+	res, body = PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: true, URL: hook.URL + "/ui"})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	assert.Contains(t, string(mustStored(t, fake)), hook.URL+"/ui")
+	otherInstance(t, fake, func(c *config.Config) {
+		assert.Equal(t, hook.URL+"/ui", c.Webhook.URL)
+		c.Monitoring.Interval = 50
+	})
+	s.refreshState(ctx)
+	s.SendWebhook("ui url")
+	expectHit("/ui")
+}
+
+func mustStored(t *testing.T, fake *objstoretest.Server) []byte {
+	t.Helper()
+	data, ok := fake.Object("config.yaml")
+	require.True(t, ok)
+	return data
+}

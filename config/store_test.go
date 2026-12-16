@@ -480,3 +480,15 @@ func TestStore_FallbackSaveKeepsLocalSecretsOut(t *testing.T) {
 	assert.NotContains(t, stored, "file-token")
 	assert.NotContains(t, stored, "file-pass")
 }
+
+func TestStore_EmptyStoredURLUsesLocalValue(t *testing.T) {
+	fake := objstoretest.New(t)
+	fake.SetObject("config.yaml", []byte("webhook:\n  enabled: true\n  url: \"\"\n"))
+	l := storeLoader(t, fake, secretLocal)
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	assert.Equal(t, "https://hooks.example/file-token", cfg.Webhook.URL)
+	require.NoError(t, l.Save(cfg))
+	stored := string(mustObject(t, fake))
+	assert.NotContains(t, stored, "url:", "neither the local nor an empty URL is written")
+}
