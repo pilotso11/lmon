@@ -264,9 +264,9 @@ type Loader struct {
 	store objstore.Backend
 	// omit lists secret keys the Save in progress leaves out of the store.
 	omit []string
-	// fromUI holds the last value set in the UI for each secret key. While
-	// the running value is that value, Save writes it even when it equals
-	// this node's local value. It stays across Saves, so retries keep it.
+	// fromUI holds secret values set in the UI by the change in progress.
+	// Save writes them even when they equal this node's local file value.
+	// The web layer clears them when the change ends, saved or not.
 	fromUI map[string]string
 
 	mu      sync.Mutex // guards the fields below, read by the refresh loop
@@ -604,8 +604,8 @@ func (l *Loader) localValue(key string) string {
 	return v.GetString(key)
 }
 
-// SetFromUI records that value for a secret key was set in the UI, so Save
-// writes it as set while it is the running value. A value from the
+// SetFromUI records that value for a secret key was set in the UI, so the
+// Saves of the change in progress write it as set. A value from the
 // environment, or the default webhook URL, is still never written.
 func (l *Loader) SetFromUI(key, value string) {
 	l.mu.Lock()
@@ -614,6 +614,14 @@ func (l *Loader) SetFromUI(key, value string) {
 		l.fromUI = map[string]string{}
 	}
 	l.fromUI[key] = value
+}
+
+// ClearFromUI ends the change in progress: later Saves treat its values by
+// the usual rules.
+func (l *Loader) ClearFromUI() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.fromUI = nil
 }
 
 // storedSecret decides what the store gets for a secret key. A value this
@@ -639,8 +647,10 @@ func (l *Loader) storedSecret(key, running, stored string) string {
 	if fromUI && ui == running {
 		return running // set in the UI: write it even if the local file has it
 	}
-	if file := l.localValue(key); file != "" && running == file {
-		return stored
+	if local == "" {
+		if file := l.localValue(key); file != "" && running == file {
+			return stored
+		}
 	}
 	return running
 }

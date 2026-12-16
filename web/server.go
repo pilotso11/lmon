@@ -822,6 +822,9 @@ func (e statusError) Error() string { return e.msg }
 func (s *Server) change(ctx context.Context, w http.ResponseWriter, failCode int, apply func() error) {
 	s.changeMu.Lock()
 	defer s.changeMu.Unlock()
+	// A secret apply marks as set in the UI counts for this change's Saves
+	// only, so a change that fails can't get it written later.
+	defer s.loader.ClearFromUI()
 	if err := s.loader.Ready(); err != nil {
 		writeSaveError(w, err)
 		return

@@ -1228,3 +1228,24 @@ func TestSettingsWarnsWhenUsersNotLoaded(t *testing.T) {
 	assert.Contains(t, body, `id="users-refresh-error"`)
 	assert.NotRegexp(t, `id="add-user-fields"[^>]* disabled`, body)
 }
+
+func TestFailedUIWebhookChangeDoesNotLeakLocalURL(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	const local = "https://hooks.example/local"
+	fake := objstoretest.New(t)
+	fake.SetObject("config.yaml", []byte(stateSeed))
+	s, err := startStateServerWith(ctx, t, fake, stateSeed+"webhook:\n  url: "+local+"\n", nil)
+	require.NoError(t, err)
+	s.Start(ctx)
+
+	fake.FailMethod(http.MethodPut, http.StatusServiceUnavailable)
+	res, body := PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: true, URL: local})
+	require.NotEqual(t, http.StatusOK, res.StatusCode, body)
+	fake.FailMethod(http.MethodPut, 0)
+
+	// An unrelated change later must not write this node's local URL.
+	res, body = PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: false})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	assert.NotContains(t, string(mustStored(t, fake)), local)
+}

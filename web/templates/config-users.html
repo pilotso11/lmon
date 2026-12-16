@@ -6,7 +6,7 @@
         <strong>The users list could not be loaded.</strong>
         Only {{ .AdminEmail }} can sign in, and users can't be added or changed
         until it loads. Fix the cause below (for example the users file in the
-        deployment config); lmon retries on its own.
+        deployment config). lmon retries on its own; reload this page once it is fixed.
         <div class="small font-monospace mt-1">{{ .UsersError }}</div>
     </div>
     {{ else if .UsersError }}

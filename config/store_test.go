@@ -568,8 +568,11 @@ func TestStore_SetFromUI(t *testing.T) {
 	assert.Contains(t, string(mustObject(t, fake)), "file-token")
 
 	// The mark stays after a Save, so a retried change still writes it over
-	// what another instance stored.
+	// what another instance stored, until the change ends.
 	assert.Equal(t, cfg.Webhook.URL, l.storedSecret("webhook.url", cfg.Webhook.URL, "https://hooks.example/other"))
+	l.ClearFromUI()
+	assert.Equal(t, "https://hooks.example/other", l.storedSecret("webhook.url", cfg.Webhook.URL, "https://hooks.example/other"),
+		"after the change the local file value is not written")
 
 	// A value from the environment is never written, even if set in the UI.
 	t.Setenv("LMON_WEBHOOK_URL", "https://hooks.example/env-token")
