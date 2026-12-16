@@ -270,7 +270,8 @@ type Loader struct {
 	stored  []byte // the object as last loaded or saved; Save keeps its URLs
 	loaded  bool
 	// unusable means the store holds a config this node could not use, so it
-	// runs on the local file. Changes may replace the stored config.
+	// runs on the local file. version is that config's ETag: changes may
+	// replace it, and Changed reports a change only when the ETag moves.
 	unusable bool
 }
 
@@ -408,8 +409,8 @@ func (l *Loader) UsesStore() bool { return l.store != nil }
 
 // UseLocalFile switches to the local config file because the stored config,
 // which this loader read, could not be applied. As when it can't be read,
-// the next Save replaces it and Changed keeps reporting a change so a
-// refresh tries again.
+// the next Save replaces it, and a refresh tries the store again once its
+// version changes.
 func (l *Loader) UseLocalFile(reason error) (*Config, error) {
 	if l.store == nil {
 		return nil, errors.New("config: no state store")
@@ -661,9 +662,6 @@ func (l *Loader) Changed(ctx context.Context) (bool, error) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.unusable {
-		return true, nil
-	}
 	if missing {
 		// Still missing after a load that found nothing is not a change.
 		return !l.loaded || l.version != "", nil
@@ -700,6 +698,14 @@ func (l *Loader) Version() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.version
+}
+
+// Unusable reports whether the loader runs on the local file because the
+// stored config could not be used.
+func (l *Loader) Unusable() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.unusable
 }
 
 // UseVersion makes the next Save replace the stored config at version, which

@@ -212,7 +212,12 @@ func TestStore_BadStoredYAMLFallsBack(t *testing.T) {
 	assert.Equal(t, objstoretest.ETag(bad), l.Version())
 	changed, err := l.Changed(t.Context())
 	require.NoError(t, err)
-	assert.True(t, changed, "refresh keeps trying while the stored config is unusable")
+	assert.False(t, changed, "the same unusable object is not retried every tick")
+	fake.SetObject("config.yaml", []byte("monitoring: [ still bad\n"))
+	changed, err = l.Changed(t.Context())
+	require.NoError(t, err)
+	assert.True(t, changed, "a new version is tried")
+	fake.SetObject("config.yaml", bad)
 
 	cfg.Monitoring.Interval = 43
 	require.NoError(t, l.Save(cfg))
@@ -240,7 +245,7 @@ func TestStore_UseLocalFile(t *testing.T) {
 	assert.Equal(t, version, l.Version())
 	changed, err := l.Changed(t.Context())
 	require.NoError(t, err)
-	assert.True(t, changed)
+	assert.False(t, changed, "retried only when the stored version changes")
 
 	plain := NewLoader("config.yaml", []string{t.TempDir()})
 	_, err = plain.UseLocalFile(errors.New("x"))

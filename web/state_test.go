@@ -737,8 +737,14 @@ func TestStartupWithStoredConfigTheMapperRejects(t *testing.T) {
 	assert.Nil(t, s.monitor.Get("ping_bad"))
 	changed, err := s.loader.Changed(ctx)
 	require.NoError(t, err)
-	assert.True(t, changed, "refresh keeps trying")
+	assert.False(t, changed, "the same rejected config is not retried every tick")
+
+	var buf common.AtomicWriter
+	prev := log.Writer()
+	log.SetOutput(&buf)
 	s.refreshState(ctx)
+	log.SetOutput(prev)
+	assert.NotContains(t, buf.String(), "Added ", "a refresh of the same version rebuilds nothing")
 	assert.NotNil(t, s.monitor.Get("disk_root"))
 
 	res, body := PostTestRequest(ctx, t, s, "/api/config/disk/mine", config.DiskConfig{Path: "/mine", Threshold: 75})
@@ -864,4 +870,28 @@ func mustStored(t *testing.T, fake *objstoretest.Server) []byte {
 	data, ok := fake.Object("config.yaml")
 	require.True(t, ok)
 	return data
+}
+
+func TestUnusableStoredConfigTriedOncePerVersion(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	fake.SetObject("config.yaml", []byte("monitoring: [\n"))
+	s := startStateServer(ctx, t, fake)
+
+	cases := map[string][]byte{
+		"not YAML":       []byte("monitoring: [ again\n"),
+		"mapper rejects": []byte("monitoring:\n  ping:\n    bad:\n      address: 10.0.0.1\n"),
+	}
+	for name, next := range cases {
+		fake.SetObject("config.yaml", next)
+		changed, err := s.loader.Changed(ctx)
+		require.NoError(t, err)
+		require.True(t, changed, name)
+		s.refreshState(ctx) // tries the new version and fails
+		changed, err = s.loader.Changed(ctx)
+		require.NoError(t, err)
+		assert.False(t, changed, "%s: the failed version is not retried every tick", name)
+		assert.NotNil(t, s.monitor.Get("disk_root"))
+	}
 }

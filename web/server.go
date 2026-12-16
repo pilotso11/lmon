@@ -1614,6 +1614,12 @@ func (s *Server) refreshState(ctx context.Context) {
 	}
 	if err := s.reloadConfig(ctx); err != nil {
 		log.Printf("refresh config: %v", err)
+		var bad *config.BadStoredError
+		if errors.As(err, &bad) && s.loader.Unusable() {
+			// Still on the local file: try the store again when it changes,
+			// not on every tick.
+			s.loader.UseVersion(bad.Version)
+		}
 		return
 	}
 	log.Printf("config: applied a change from the state store")
