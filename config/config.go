@@ -278,6 +278,10 @@ type Loader struct {
 var (
 	ErrConflict  = objstore.ErrConflict
 	ErrNotLoaded = objstore.ErrNotLoaded
+	// ErrStoredMissing means the stored config was deleted while lmon ran.
+	// There is nothing to apply: keep the running config. The next Save
+	// creates the object again.
+	ErrStoredMissing = errors.New("the stored config is missing")
 )
 
 // SetStore keeps the config in an object store. The local config file only
@@ -596,13 +600,17 @@ func (l *Loader) fetch(ctx context.Context) ([]byte, string, error) {
 		return data, version, err
 	}
 	l.mu.Lock()
-	loaded, stored := l.loaded, l.stored
-	l.mu.Unlock()
+	loaded := l.loaded
 	if loaded {
 		// Deleted while running: the local file is older than what this
-		// node runs on, so keep that and let the next Save recreate it.
+		// node runs on, and the last stored copy may be nothing at all (after
+		// a fallback), so apply neither. The next Save creates the object.
+		l.version, l.unusable = "", false
+	}
+	l.mu.Unlock()
+	if loaded {
 		log.Printf("config: the stored config is missing; keeping the running config, the next change recreates it")
-		return stored, "", nil
+		return nil, "", ErrStoredMissing
 	}
 	seed, err := l.localFile()
 	if err != nil {

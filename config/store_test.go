@@ -382,9 +382,8 @@ func TestStore_DeletedWhileRunningIsNotReseeded(t *testing.T) {
 	changed, err := l.Changed(t.Context())
 	require.NoError(t, err)
 	require.True(t, changed)
-	got, err := l.Reload(t.Context())
-	require.NoError(t, err)
-	assert.Equal(t, 13, got.Monitoring.Interval, "keeps the running config, not the local file")
+	_, err = l.Reload(t.Context())
+	assert.ErrorIs(t, err, ErrStoredMissing, "nothing to apply: the caller keeps its running config")
 	_, ok := fake.Object("config.yaml")
 	assert.False(t, ok, "not reseeded from the local file")
 
@@ -392,8 +391,8 @@ func TestStore_DeletedWhileRunningIsNotReseeded(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, changed, "noticed once")
 
-	got.Monitoring.Interval = 14
-	require.NoError(t, l.Save(got), "the next save recreates it")
+	cfg.Monitoring.Interval = 14
+	require.NoError(t, l.Save(cfg), "the next save recreates it from the running config")
 	stored, ok := fake.Object("config.yaml")
 	require.True(t, ok)
 	assert.Contains(t, string(stored), "interval: 14")

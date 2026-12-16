@@ -917,3 +917,27 @@ func TestStartupUnreachableStoreAndRejectedLocalConfigStaysNotLoaded(t *testing.
 	assert.ErrorIs(t, l.Ready(), config.ErrNotLoaded, "the store was never read")
 	assert.False(t, l.Unusable())
 }
+
+func TestUnusableThenDeletedKeepsRunningConfig(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	fake.SetObject("config.yaml", []byte("monitoring: [\n")) // unusable: runs on the local file
+	s := startStateServer(ctx, t, fake)
+	s.Start(ctx)
+	require.NotNil(t, s.monitor.Get("disk_root"))
+	before := s.runningConfig()
+
+	fake.DeleteObject("config.yaml")
+	s.refreshState(ctx)
+	assert.NotNil(t, s.monitor.Get("disk_root"), "monitors unchanged")
+	assert.Equal(t, before.Monitoring, s.runningConfig().Monitoring)
+	_, ok := fake.Object("config.yaml")
+	assert.False(t, ok, "nothing written by a refresh")
+
+	res, body := PostTestRequest(ctx, t, s, "/api/config/disk/mine", config.DiskConfig{Path: "/mine", Threshold: 75})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	stored := string(mustStored(t, fake))
+	assert.Contains(t, stored, "path: /\n", "recreated with the running monitors")
+	assert.Contains(t, stored, "/mine")
+}

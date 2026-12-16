@@ -838,6 +838,11 @@ func (s *Server) change(ctx context.Context, w http.ResponseWriter, failCode int
 		err = s.reloadConfig(ctx)
 		var bad *config.BadStoredError
 		switch {
+		case errors.Is(err, config.ErrStoredMissing):
+			// Deleted: the change is applied to the running config and the
+			// save below creates the object.
+			base = s.runningConfig()
+			err = nil
 		case errors.As(err, &bad):
 			// Refusing every change until someone fixes the store by hand
 			// would leave the UI stuck, so replace it with what runs here.
@@ -1613,6 +1618,9 @@ func (s *Server) refreshState(ctx context.Context) {
 		return
 	}
 	if err := s.reloadConfig(ctx); err != nil {
+		if errors.Is(err, config.ErrStoredMissing) {
+			return // the running config stays; the loader logged it
+		}
 		log.Printf("refresh config: %v", err)
 		var bad *config.BadStoredError
 		if errors.As(err, &bad) && s.loader.Unusable() {
