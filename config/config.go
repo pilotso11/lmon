@@ -265,7 +265,11 @@ type Loader struct {
 	// omit lists secret keys the Save in progress leaves out of the store.
 	omit []string
 
-	mu      sync.Mutex // guards the fields below, read by the refresh loop
+	mu sync.Mutex // guards the fields below, read by the refresh loop
+	// fromUI holds secret values set in the UI by the change in progress.
+	// Save writes them even when they equal this node's local file value.
+	// The web layer clears them when the change ends, saved or not.
+	fromUI  map[string]string
 	version string
 	stored  []byte // the object as last loaded or saved; Save keeps its URLs
 	loaded  bool
@@ -600,10 +604,32 @@ func (l *Loader) localValue(key string) string {
 	return v.GetString(key)
 }
 
+// SetFromUI records that value for a secret key was set in the UI, so the
+// Saves of the change in progress write it as set. A value from the
+// environment is still never written.
+func (l *Loader) SetFromUI(key, value string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.fromUI == nil {
+		l.fromUI = map[string]string{}
+	}
+	l.fromUI[key] = value
+}
+
+// ClearFromUI ends the change in progress: later Saves treat its values by
+// the usual rules.
+func (l *Loader) ClearFromUI() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.fromUI = nil
+}
+
 // storedSecret decides what the store gets for a secret key. A value this
-// node has from the environment or its local file is never written: the
-// store keeps its own value (stored) instead. Any other running value was
-// set in the UI and is written. "" means leave the key out.
+// node has from the environment is never written: the store keeps its own
+// value (stored) instead. A value from the local file, or the default webhook
+// URL, is not written either, unless the change in progress set it in the UI
+// (SetFromUI). Any other running value is written. "" means leave the
+// key out.
 func (l *Loader) storedSecret(key, running, stored string) string {
 	local := ""
 	for _, sk := range secretKeys {
@@ -611,14 +637,22 @@ func (l *Loader) storedSecret(key, running, stored string) string {
 			local = os.Getenv(sk.env)
 		}
 	}
-	if local == "" {
-		local = l.localValue(key)
-	}
 	if local != "" && running == local {
 		return stored
 	}
+	l.mu.Lock()
+	ui, fromUI := l.fromUI[key]
+	l.mu.Unlock()
+	if fromUI && ui == running {
+		return running // set in the UI: write it even if the local file has it
+	}
 	if key == "webhook.url" && running == defaultWebhookURL {
 		return stored // a default nobody set would override other nodes' URLs
+	}
+	if local == "" {
+		if file := l.localValue(key); file != "" && running == file {
+			return stored
+		}
 	}
 	return running
 }
