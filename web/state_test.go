@@ -1111,3 +1111,47 @@ func TestRecoveryRefreshAppliesThenSeeds(t *testing.T) {
 	assert.Contains(t, string(mustStored(t, fake)), "path: /")
 	require.NoError(t, s.loader.Ready())
 }
+
+// A delete is not idempotent: after the first save conflicts with a stored
+// config that can't be used, it must not be applied a second time.
+func TestUIDeleteReplacesUnusableStoredConfig(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+	s.Start(ctx)
+	fake.SetObject("config.yaml", []byte("monitoring: [\n")) // garbage, written after this node loaded
+
+	res, body := DeleteTestRequest(ctx, t, s, "/api/config/disk/root")
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	assert.Nil(t, s.monitor.Get("disk_root"))
+	stored := string(mustStored(t, fake))
+	assert.NotContains(t, stored, "path: /\n", "the store holds the running config, without root")
+	assert.Contains(t, stored, "monitoring:")
+	l := config.NewLoader("config.yaml", []string{t.TempDir()})
+	l.SetStore(fake.Client().Object("config.yaml"))
+	_, err := l.Load()
+	require.NoError(t, err)
+	require.NoError(t, l.Ready(), "the stored config is usable again")
+}
+
+// After the save conflicts with a stored config that can't be used, the
+// running config already holds the change: it is saved, not applied again.
+func TestChangeNotReappliedOverUnusableStoredConfig(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+	fake.SetObject("config.yaml", []byte("monitoring: [\n"))
+
+	calls := 0
+	rec := httptest.NewRecorder()
+	s.change(ctx, rec, http.StatusInternalServerError, func() error {
+		calls++
+		s.config.Monitoring.System.Title = "changed"
+		return nil
+	})
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, 1, calls, "applied once")
+	assert.Contains(t, string(mustStored(t, fake)), "title: changed")
+}

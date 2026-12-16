@@ -849,9 +849,12 @@ func (s *Server) change(ctx context.Context, w http.ResponseWriter, failCode int
 		case errors.As(err, &bad):
 			// Refusing every change until someone fixes the store by hand
 			// would leave the UI stuck, so replace it with what runs here.
+			// Nothing was applied, so the running config still has the
+			// change and cfg is current: save it rather than apply again.
 			log.Printf("config: the stored config can't be used (%v); replacing it with this node's config and the change", bad.Err)
 			s.loader.UseVersion(bad.Version)
-			err = nil
+			reapply = false
+			err = s.loader.Save(cfg)
 		case err == nil:
 			base = s.runningConfig()
 		}
