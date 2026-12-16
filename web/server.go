@@ -1547,8 +1547,9 @@ func restartOnlyChanges(old, next *config.Config) []string {
 }
 
 // reloadConfig reads the stored config without holding s.mu, then makes it
-// the running one under s.mu. If the config can't be applied, the loader is
-// put back, so the next refresh tries again. The caller holds s.changeMu.
+// the running one under s.mu. It returns nil only if it applied it. If the
+// config can't be applied, the loader is put back, so the next refresh
+// tries again. It never writes a seed. The caller holds s.changeMu.
 func (s *Server) reloadConfig(ctx context.Context) error {
 	snap := s.loader.Snapshot()
 	cfg, err := s.loader.Reload(ctx)
@@ -1563,7 +1564,6 @@ func (s *Server) reloadConfig(ctx context.Context) error {
 		s.loader.Restore(snap)
 		return &config.BadStoredError{Version: version, Err: fmt.Errorf("can't apply the stored config: %w", err)}
 	}
-	s.seed(ctx)
 	return nil
 }
 
@@ -1655,4 +1655,7 @@ func (s *Server) refreshState(ctx context.Context) {
 		return
 	}
 	log.Printf("config: applied a change from the state store")
+	// Recovering from an unreachable start, the reload may have found no
+	// object and run on the local file: seed it now that it is applied.
+	s.seed(ctx)
 }

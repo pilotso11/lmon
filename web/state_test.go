@@ -1083,3 +1083,31 @@ func TestSeedLosesRaceToUnreadableObject(t *testing.T) {
 	assert.Contains(t, stored, "/mine")
 	assert.Contains(t, stored, "path: /\n")
 }
+
+// Recovering from an unreachable start: the refresh applies what it reloaded,
+// then writes the seed as a separate step.
+func TestRecoveryRefreshAppliesThenSeeds(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	fake.Fail(http.StatusServiceUnavailable)
+	s, err := startStateServerWith(ctx, t, fake, stateSeed, nil)
+	require.NoError(t, err)
+	require.ErrorIs(t, s.loader.Ready(), config.ErrNotLoaded)
+
+	fake.Fail(0)
+	var buf common.AtomicWriter
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	s.refreshState(ctx)
+	log.SetOutput(prev)
+
+	out := buf.String()
+	applied := strings.Index(out, "config: applied a change from the state store")
+	seeded := strings.Index(out, "config: seeded the state store")
+	require.GreaterOrEqual(t, applied, 0, out)
+	require.GreaterOrEqual(t, seeded, 0, out)
+	assert.Less(t, applied, seeded, "the seed is written after the reloaded config is applied, as its own step")
+	assert.Contains(t, string(mustStored(t, fake)), "path: /")
+	require.NoError(t, s.loader.Ready())
+}
