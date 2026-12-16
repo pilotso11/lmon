@@ -61,9 +61,13 @@ var (
 // Store holds the users in memory. Every change is saved before it is
 // visible, so the backend and memory never disagree.
 type Store struct {
-	mu    sync.RWMutex // guards users
+	mu    sync.RWMutex // guards users, ready and loadErr
 	users map[string]Role
 	admin string
+	// ready mirrors loaded for readers that must not wait on wmu.
+	ready bool
+	// loadErr is why the last load or refresh failed; nil once one succeeds.
+	loadErr error
 
 	// wmu serialises loads and saves, which can be slow, so that lookups
 	// only wait for the map swap.
@@ -101,6 +105,7 @@ func NewObjectStore(ctx context.Context, b objstore.Backend, name, adminEmail, s
 	}
 	s.seedFile = seedFile
 	if err := s.reload(ctx); err != nil {
+		s.setLoadErr(err)
 		log.Printf("users: can't load %s; only %s can sign in until it loads: %v", name, s.admin, err)
 	}
 	return s, nil
@@ -119,7 +124,9 @@ func (s *Store) Refresh(ctx context.Context) error {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
 	wasLoaded := s.loaded
-	if err := s.reload(ctx); err != nil {
+	err := s.reload(ctx)
+	s.setLoadErr(err)
+	if err != nil {
 		return err
 	}
 	if !wasLoaded {
@@ -254,6 +261,8 @@ func parseUsers(name, admin string, data []byte) (map[string]Role, error) {
 func (s *Store) set(users map[string]Role, version string) {
 	s.mu.Lock()
 	s.users = users
+	s.ready = true
+	s.loadErr = nil
 	s.mu.Unlock()
 	s.version = version
 	s.loaded = true
@@ -270,6 +279,21 @@ func validEmail(email string) bool {
 }
 
 func (s *Store) AdminEmail() string { return s.admin }
+
+func (s *Store) setLoadErr(err error) {
+	s.mu.Lock()
+	s.loadErr = err
+	s.mu.Unlock()
+}
+
+// LoadState says why the last load or refresh failed, or nil if it worked.
+// loaded is false until the users first load; until then only the env-var
+// admin can sign in and changes are refused.
+func (s *Store) LoadState() (loaded bool, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.ready, s.loadErr
+}
 
 // List returns the users from the file, sorted by email. It does not include
 // the env-var admin.
