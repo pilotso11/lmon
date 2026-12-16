@@ -274,11 +274,19 @@ func (s *Service) startMonitors(ctx context.Context) {
 // Monitors that are currently in a maintenance window are skipped entirely.
 func (s *Service) checkMonitors(ctx context.Context) {
 	now := time.Now()
-	s.monitors.Range(func(key string, m Monitor) bool {
+	s.monitors.Range(func(key string, _ Monitor) bool {
 		if mc, ok := s.maintenance.Load(key); ok && IsInMaintenanceWindow(mc, now) {
 			return true // skip this monitor — in maintenance window
 		}
+		// Read the monitor and its registration together, so a check that
+		// starts just after an Add is not mistaken for a stale one.
+		s.resultMu.Lock()
 		reg, _ := s.regs.Load(key)
+		m, ok := s.monitors.Load(key)
+		s.resultMu.Unlock()
+		if !ok {
+			return true
+		}
 		go func(ctx context.Context, m Monitor) {
 			// Store and push result if changed or first non-green
 			s.checkStoreAndPush(ctx, m, reg, m.Check(ctx))
