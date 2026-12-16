@@ -623,3 +623,166 @@ func TestService_TimedOutCheckIsAnError(t *testing.T) {
 	assert.Equal(t, RAGError, svc.Results()["blocking"].Status)
 	assert.Equal(t, 1, svc.GetFailureCount("blocking"))
 }
+
+func TestService_Names(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s := NewService(ctx, time.Hour, time.Second, nil)
+	assert.Empty(t, s.Names())
+	a, b := NewMockMonitor("a", "test"), NewMockMonitor("b", "test")
+	s.Add(ctx, a)
+	s.Add(ctx, b)
+	assert.ElementsMatch(t, []string{a.Name(), b.Name()}, s.Names())
+}
+
+// closingMonitor records Close calls.
+type closingMonitor struct {
+	*MockMonitor
+	closed atomic.Int64
+}
+
+func (c *closingMonitor) Close() error {
+	c.closed.Inc()
+	return nil
+}
+
+func TestService_AddClosesReplacedMonitor(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s := NewService(ctx, time.Hour, time.Second, nil)
+	first := &closingMonitor{MockMonitor: NewMockMonitor("x", "test")}
+	second := &closingMonitor{MockMonitor: NewMockMonitor("x", "test")}
+
+	s.Add(ctx, first)
+	assert.Equal(t, int64(0), first.closed.Load())
+	s.Add(ctx, second)
+	assert.Equal(t, int64(1), first.closed.Load(), "replaced monitor is closed")
+	assert.Equal(t, int64(0), second.closed.Load())
+
+	s.Add(ctx, second)
+	assert.Equal(t, int64(0), second.closed.Load(), "re-adding the same monitor does not close it")
+	assert.Same(t, second, s.Get(second.Name()))
+}
+
+// releaseMonitor's Check waits for release, then reports red.
+type releaseMonitor struct {
+	*MockMonitor
+	started chan struct{}
+	release chan struct{}
+}
+
+func newReleaseMonitor(name string) *releaseMonitor {
+	return &releaseMonitor{MockMonitor: NewMockMonitor(name, "test"), started: make(chan struct{}, 1), release: make(chan struct{})}
+}
+
+func (b *releaseMonitor) Check(context.Context) Result {
+	b.started <- struct{}{}
+	<-b.release
+	return Result{Status: RAGRed, Value: "late"}
+}
+
+func TestService_LateResultFromOldMonitorIsDropped(t *testing.T) {
+	cases := map[string]func(ctx context.Context, s *Service, old *releaseMonitor){
+		"replaced": func(ctx context.Context, s *Service, old *releaseMonitor) {
+			s.Add(ctx, NewMockMonitor(old.name, "test")) // reports green
+			require.Eventually(t, func() bool {
+				r, ok := s.Results()[old.Name()]
+				return ok && r.Status == RAGGreen
+			}, time.Second, time.Millisecond)
+		},
+		"removed": func(_ context.Context, s *Service, old *releaseMonitor) {
+			require.NoError(t, s.Remove(old))
+		},
+	}
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			push := NewMockPush()
+			s := NewService(ctx, time.Hour, time.Hour, push.Push)
+			old := newReleaseMonitor("x")
+			s.Add(ctx, old)
+			<-old.started // its first check is running
+
+			change(ctx, s, old)
+			close(old.release)
+			time.Sleep(50 * time.Millisecond) // let the late result arrive
+
+			r, ok := s.Results()[old.Name()]
+			if name == "removed" {
+				assert.False(t, ok, "no result resurrected for a removed monitor")
+			} else {
+				assert.Equal(t, RAGGreen, r.Status, "the old monitor's red result is dropped")
+			}
+			assert.Equal(t, 0, s.GetFailureCount(old.Name()))
+			assert.Equal(t, 0, push.Calls.Size(), "no alert from the old monitor")
+		})
+	}
+}
+
+// gatedMonitor counts checks. The first check blocks until release is
+// closed and reports red; later checks report green at once. It ignores ctx.
+type gatedMonitor struct {
+	*MockMonitor
+	started atomic.Int64
+	release chan struct{}
+}
+
+func newGatedMonitor() *gatedMonitor {
+	return &gatedMonitor{MockMonitor: NewMockMonitor("gated", "test"), release: make(chan struct{})}
+}
+
+func (g *gatedMonitor) Check(context.Context) Result {
+	if g.started.Inc() == 1 {
+		<-g.release
+		return Result{Status: RAGRed, Value: "late"}
+	}
+	return Result{Status: RAGGreen, Value: "ok"}
+}
+
+// TestService_ChecksOfOneMonitorDoNotOverlap: while Add's first check runs,
+// loop ticks must not start a second check of the same monitor, or results
+// would be stored out of order.
+func TestService_ChecksOfOneMonitorDoNotOverlap(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s := NewService(ctx, time.Hour, 0, nil) // no ticks of its own
+	g := newGatedMonitor()
+	s.Add(ctx, g)
+	require.Eventually(t, func() bool { return g.started.Load() == 1 }, time.Second, time.Millisecond)
+
+	for range 5 {
+		s.checkMonitors(ctx) // ticks while the first check is in flight
+	}
+	time.Sleep(20 * time.Millisecond)
+	assert.Equal(t, int64(1), g.started.Load(), "a tick started a check while one was in flight")
+
+	close(g.release)
+	assert.Eventually(t, func() bool {
+		s.checkMonitors(ctx)
+		return g.started.Load() >= 2
+	}, time.Second, time.Millisecond, "checks resume once the running one returns")
+}
+
+// TestService_SupersededCheckResultIsDropped: a check that ignores its
+// timeout no longer holds off the next one, but its late result must not
+// overwrite the newer one.
+func TestService_SupersededCheckResultIsDropped(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	push := NewMockPush()
+	s := NewService(ctx, 30*time.Millisecond, 10*time.Millisecond, push.Push)
+	g := newGatedMonitor()
+	s.Add(ctx, g)
+
+	// The first check's timeout passes; a tick starts a newer check, which is green.
+	require.Eventually(t, func() bool {
+		r, ok := s.Results()[g.Name()]
+		return ok && r.Status == RAGGreen
+	}, time.Second, time.Millisecond)
+
+	close(g.release) // the first check returns red, late
+	assert.Never(t, func() bool {
+		return s.Results()[g.Name()].Status != RAGGreen || push.Calls.Size() > 0
+	}, 100*time.Millisecond, time.Millisecond, "late red result from the superseded check was stored")
+}

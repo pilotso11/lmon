@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -20,6 +21,7 @@ import (
 	"lmon/monitors/k8snodes"
 	"lmon/monitors/k8sservice"
 	"lmon/monitors/mapper"
+	"lmon/objstore"
 	"lmon/web"
 )
 
@@ -39,8 +41,17 @@ func main() {
 	}
 	log.Println("Starting lmon - Lightweight Monitoring Service")
 
+	st, err := stateFromEnv()
+	if err != nil {
+		log.Fatalf("State store: %v", err)
+	}
+
 	// load config
 	l := config.NewLoader("", nil)
+	if st != nil {
+		l.SetStore(st.client.Object("config.yaml"))
+		log.Printf("State store: %s (refresh every %s)", st.client, st.refresh)
+	}
 	cfg, err := l.Load()
 	if err != nil {
 		log.Fatalf("Failed to load configuration: %v", err)
@@ -52,9 +63,9 @@ func main() {
 
 	switch mode {
 	case config.ModeAggregator:
-		startAggregator(ctx, cfg, l)
+		startAggregator(ctx, cfg, l, st)
 	default:
-		startNode(ctx, cfg, l)
+		startNode(ctx, cfg, l, st)
 	}
 }
 
@@ -86,7 +97,7 @@ func k8sMapperImpls(c *k8s.Clients) *mapper.Implementations {
 	}
 }
 
-func startNode(ctx context.Context, cfg *config.Config, l *config.Loader) {
+func startNode(ctx context.Context, cfg *config.Config, l *config.Loader, st *stateStore) {
 	// startup monitoring
 	mon := monitors.NewService(ctx, time.Duration(cfg.Monitoring.Interval)*time.Second, 10*time.Second, nil)
 
@@ -99,7 +110,7 @@ func startNode(ctx context.Context, cfg *config.Config, l *config.Loader) {
 	if err != nil {
 		log.Fatalf("Failed to create server: %v", err)
 	}
-	if err := setupAuth(server); err != nil {
+	if err := setupAuthState(ctx, server, st); err != nil {
 		log.Fatalf("Failed to set up logins: %v", err)
 	}
 
@@ -113,6 +124,9 @@ func startNode(ctx context.Context, cfg *config.Config, l *config.Loader) {
 	}
 
 	server.Start(ctx)
+	if st != nil {
+		server.StartStateRefresh(ctx, st.refresh)
+	}
 
 	// wait for interrupt
 	<-ctx.Done()
@@ -175,7 +189,7 @@ func newAggregator(cfg *config.Config, provider aggregator.Provider, server *web
 	return agg
 }
 
-func startAggregator(ctx context.Context, cfg *config.Config, l *config.Loader) {
+func startAggregator(ctx context.Context, cfg *config.Config, l *config.Loader, st *stateStore) {
 	log.Printf("Starting aggregator mode")
 
 	// startup monitoring service for local monitors (k8s events, nodes, etc.)
@@ -190,7 +204,7 @@ func startAggregator(ctx context.Context, cfg *config.Config, l *config.Loader) 
 	if err != nil {
 		log.Fatalf("Failed to create server: %v", err)
 	}
-	if err := setupAuth(server); err != nil {
+	if err := setupAuthState(ctx, server, st); err != nil {
 		log.Fatalf("Failed to set up logins: %v", err)
 	}
 
@@ -222,6 +236,9 @@ func startAggregator(ctx context.Context, cfg *config.Config, l *config.Loader) 
 
 	agg.Start(ctx)
 	server.Start(ctx)
+	if st != nil {
+		server.StartStateRefresh(ctx, st.refresh)
+	}
 
 	// wait for interrupt
 	<-ctx.Done()
@@ -244,9 +261,12 @@ func startAggregator(ctx context.Context, cfg *config.Config, l *config.Loader) 
 // defaultUsersFile is where the users file lives unless LMON_USERS_FILE says otherwise.
 const defaultUsersFile = "/var/lib/lmon/users.json"
 
-// setupAuth turns on logins when LMON_ADMIN_EMAIL is set. A users file that
-// can't be read is an error, so lmon doesn't start with nobody allowed in.
-func setupAuth(server *web.Server) error {
+// setupAuthState turns on logins when LMON_ADMIN_EMAIL is set. Users live in
+// the state store when there is one (seeded from LMON_USERS_FILE the first
+// time), else in LMON_USERS_FILE. A users file
+// that can't be read is an error, so lmon doesn't start with nobody allowed
+// in; a store that can't be read leaves only the env admin until it loads.
+func setupAuthState(ctx context.Context, server *web.Server, st *stateStore) error {
 	admin := os.Getenv("LMON_ADMIN_EMAIL")
 	if admin == "" {
 		return nil
@@ -255,6 +275,17 @@ func setupAuth(server *web.Server) error {
 	if path == "" {
 		path = defaultUsersFile
 	}
+	if st != nil {
+		// The users file, if there is one, seeds a new users object.
+		obj := st.client.Object("users.json")
+		store, err := auth.NewObjectStore(ctx, obj, obj.String(), admin, path)
+		if err != nil {
+			return err
+		}
+		server.SetAuth(store)
+		log.Printf("Logins enforced: admin %s, users in %s", store.AdminEmail(), obj)
+		return nil
+	}
 	store, err := auth.NewStore(path, admin)
 	if err != nil {
 		return err
@@ -262,4 +293,29 @@ func setupAuth(server *web.Server) error {
 	server.SetAuth(store)
 	log.Printf("Logins enforced: admin %s, users file %s", store.AdminEmail(), path)
 	return nil
+}
+
+// stateStore is the optional object store for config and users.
+type stateStore struct {
+	client  *objstore.Client
+	refresh time.Duration
+}
+
+const defaultStateRefresh = 30 * time.Second
+
+// stateFromEnv returns nil when LMON_STATE_S3_URL is unset.
+func stateFromEnv() (*stateStore, error) {
+	client, ok, err := objstore.FromEnv()
+	if err != nil || !ok {
+		return nil, err
+	}
+	st := &stateStore{client: client, refresh: defaultStateRefresh}
+	if raw := os.Getenv("LMON_STATE_REFRESH"); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d <= 0 {
+			return nil, fmt.Errorf("LMON_STATE_REFRESH %q: want a positive Go duration such as 30s", raw)
+		}
+		st.refresh = d
+	}
+	return st, nil
 }
