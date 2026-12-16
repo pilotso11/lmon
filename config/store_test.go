@@ -40,7 +40,7 @@ func storeLoader(t *testing.T, fake *objstoretest.Server, content string) *Loade
 func TestStore_SeedsFromLocalFileOnce(t *testing.T) {
 	fake := objstoretest.New(t)
 	l := storeLoader(t, fake, seedYAML)
-	cfg, err := l.Load()
+	cfg, err := loadAndSeed(t, l)
 	require.NoError(t, err)
 	assert.Equal(t, 42, cfg.Monitoring.Interval)
 	stored, ok := fake.Object("config.yaml")
@@ -51,7 +51,7 @@ func TestStore_SeedsFromLocalFileOnce(t *testing.T) {
 
 	// Later starts ignore the local file.
 	other := storeLoader(t, fake, "monitoring:\n  interval: 7\n")
-	cfg, err = other.Load()
+	cfg, err = loadAndSeed(t, other)
 	require.NoError(t, err)
 	assert.Equal(t, 42, cfg.Monitoring.Interval)
 }
@@ -64,8 +64,8 @@ func TestStore_SeedRace(t *testing.T) {
 	var ca, cb *Config
 	var ea, eb error
 	wg.Add(2)
-	go func() { defer wg.Done(); ca, ea = a.Load() }()
-	go func() { defer wg.Done(); cb, eb = b.Load() }()
+	go func() { defer wg.Done(); ca, ea = loadAndSeed(t, a) }()
+	go func() { defer wg.Done(); cb, eb = loadAndSeed(t, b) }()
 	wg.Wait()
 	require.NoError(t, ea)
 	require.NoError(t, eb)
@@ -77,7 +77,7 @@ func TestStore_SeedRace(t *testing.T) {
 func TestStore_NoLocalFileDoesNotSeed(t *testing.T) {
 	fake := objstoretest.New(t)
 	a := storeLoader(t, fake, "")
-	cfg, err := a.Load()
+	cfg, err := loadAndSeed(t, a)
 	require.NoError(t, err)
 	assert.Equal(t, 60, cfg.Monitoring.Interval, "defaults")
 	_, ok := fake.Object("config.yaml")
@@ -89,7 +89,7 @@ func TestStore_NoLocalFileDoesNotSeed(t *testing.T) {
 
 	// An instance with a local file still seeds.
 	b := storeLoader(t, fake, seedYAML)
-	cfg, err = b.Load()
+	cfg, err = loadAndSeed(t, b)
 	require.NoError(t, err)
 	assert.Equal(t, 42, cfg.Monitoring.Interval)
 	stored, ok := fake.Object("config.yaml")
@@ -331,7 +331,7 @@ func TestStore_SeedConflictLoadsOther(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(seedYAML), 0o600))
 	l := NewLoader("config.yaml", []string{dir})
 	l.SetStore(&notFoundOnce{Backend: fake.Client().Object("config.yaml")})
-	cfg, err := l.Load()
+	cfg, err := loadAndSeed(t, l)
 	require.NoError(t, err)
 	assert.Equal(t, 99, cfg.Monitoring.Interval)
 	require.NoError(t, l.Ready())
@@ -434,7 +434,7 @@ database:
   retention_days: 3
 `
 	l := storeLoader(t, fake, local)
-	cfg, err := l.Load()
+	cfg, err := loadAndSeed(t, l)
 	require.NoError(t, err)
 	assert.Equal(t, "https://hooks.example/file-token", cfg.Webhook.URL, "this node still uses the file's URLs")
 	assert.Equal(t, "postgres://u:file-pass@db/lmon", cfg.Database.URL)
@@ -457,7 +457,7 @@ database:
 	require.NoError(t, l.Save(cfg))
 	assert.Contains(t, string(mustObject(t, fake)), "https://hooks.example/from-ui")
 	other := storeLoader(t, fake, "")
-	got, err := other.Load()
+	got, err := loadAndSeed(t, other)
 	require.NoError(t, err)
 	assert.Equal(t, "https://hooks.example/from-ui", got.Webhook.URL)
 }
@@ -506,4 +506,52 @@ func TestStore_UseLocalFileNeedsAStoreRead(t *testing.T) {
 	_, err = l.UseLocalFile(errors.New("rejected"))
 	assert.Error(t, err, "nothing was read from the store, so nothing is unusable")
 	assert.ErrorIs(t, l.Ready(), ErrNotLoaded, "still refuses changes")
+}
+
+func TestStore_SeedThatFailsDecodeIsNotWritten(t *testing.T) {
+	fake := objstoretest.New(t)
+	l := storeLoader(t, fake, "monitoring:\n  interval: not-a-number\n") // parses, can't decode
+	_, err := l.Load()
+	assert.Error(t, err)
+	_, ok := fake.Object("config.yaml")
+	assert.False(t, ok, "a seed this node can't decode never reaches the store")
+}
+
+func TestStore_SeedIsWrittenOnlyBySeed(t *testing.T) {
+	fake := objstoretest.New(t)
+	l := storeLoader(t, fake, seedYAML)
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	assert.Equal(t, 42, cfg.Monitoring.Interval)
+	_, ok := fake.Object("config.yaml")
+	assert.False(t, ok, "Load does not write: the caller has not applied the seed yet")
+
+	theirs, err := l.Seed(t.Context())
+	require.NoError(t, err)
+	assert.Nil(t, theirs)
+	assert.Contains(t, string(mustObject(t, fake)), "interval: 42")
+	changed, err := l.Changed(t.Context())
+	require.NoError(t, err)
+	assert.False(t, changed)
+	theirs, err = l.Seed(t.Context())
+	require.NoError(t, err)
+	assert.Nil(t, theirs, "nothing pending any more")
+}
+
+// loadAndSeed loads as lmon starts: Load, then Seed once the config runs.
+// If another instance seeded first, it returns that config.
+func loadAndSeed(t *testing.T, l *Loader) (*Config, error) {
+	t.Helper()
+	cfg, err := l.Load()
+	if err != nil {
+		return nil, err
+	}
+	theirs, err := l.Seed(t.Context())
+	if err != nil {
+		return nil, err
+	}
+	if theirs != nil {
+		return theirs, nil
+	}
+	return cfg, nil
 }

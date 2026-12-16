@@ -269,6 +269,10 @@ type Loader struct {
 	version string
 	stored  []byte // the object as last loaded or saved; Save keeps its URLs
 	loaded  bool
+	// seed is the local config, without secrets, that this node loaded
+	// because the store had none. Seed writes it once the caller has applied
+	// it, so a config this node can't run never reaches the store.
+	seed []byte
 	// unusable means the store holds a config this node could not use, so it
 	// runs on the local file. version is that config's ETag: changes may
 	// replace it, and Changed reports a change only when the ETag moves.
@@ -437,7 +441,7 @@ func (l *Loader) useLocalFile(version string, reason error) (*Config, error) {
 	// Nothing usable is stored, so Save has no stored URLs to keep. The local
 	// file's must not stand in for them: they would be written to the store.
 	l.mu.Lock()
-	l.stored, l.version, l.loaded, l.unusable = []byte{}, version, true, true
+	l.stored, l.version, l.loaded, l.unusable, l.seed = []byte{}, version, true, true, nil
 	l.mu.Unlock()
 	return cfg, nil
 }
@@ -464,7 +468,7 @@ func (l *Loader) Reload(ctx context.Context) (*Config, error) {
 	if l.store == nil {
 		return l.Load()
 	}
-	data, version, err := l.fetch(ctx)
+	data, version, seeding, err := l.fetch(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -482,7 +486,37 @@ func (l *Loader) Reload(ctx context.Context) (*Config, error) {
 	}
 	l.useLocalSecrets(cfg)
 	l.setState(data, version, true)
+	if seeding {
+		l.mu.Lock()
+		l.seed = data
+		l.mu.Unlock()
+	}
 	return cfg, nil
+}
+
+// Seed writes the seed from Load to the store, now that the caller runs on
+// it. If another instance seeded first, Seed returns that config for the
+// caller to apply. With nothing to seed it returns nil, nil.
+func (l *Loader) Seed(ctx context.Context) (*Config, error) {
+	l.mu.Lock()
+	seed := l.seed
+	l.mu.Unlock()
+	if seed == nil {
+		return nil, nil
+	}
+	version, err := l.store.Save(ctx, seed, "")
+	if errors.Is(err, objstore.ErrConflict) {
+		l.mu.Lock()
+		l.seed = nil
+		l.mu.Unlock()
+		return l.Reload(ctx)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("seed the state store: %w", err)
+	}
+	l.setState(seed, version, true)
+	log.Printf("config: seeded the state store from the local config file")
+	return nil, nil
 }
 
 // defaultWebhookURL is used when no webhook URL is configured.
@@ -589,15 +623,16 @@ func (l *Loader) storedSecret(key, running, stored string) string {
 	return running
 }
 
-// fetch gets the stored config. A missing object is seeded from the local
-// config file, unless the loader already loaded one (see below); if another
-// instance seeds it first, fetch reads theirs. With
-// no local file there is nothing worth sharing, so fetch returns an empty
-// config and version "": the first Save creates the object.
-func (l *Loader) fetch(ctx context.Context) ([]byte, string, error) {
-	data, version, err := l.store.Load(ctx)
+// fetch gets the stored config. When the object is missing at the first
+// load it returns the local config file without secrets and seeding true:
+// Seed writes it once the caller has applied it. With no local file there is
+// nothing worth sharing, so fetch returns an empty config and version "":
+// the first Save creates the object. A missing object after a load is
+// ErrStoredMissing.
+func (l *Loader) fetch(ctx context.Context) (data []byte, version string, seeding bool, err error) {
+	data, version, err = l.store.Load(ctx)
 	if !errors.Is(err, objstore.ErrNotFound) {
-		return data, version, err
+		return data, version, false, err
 	}
 	l.mu.Lock()
 	loaded := l.loaded
@@ -610,27 +645,19 @@ func (l *Loader) fetch(ctx context.Context) ([]byte, string, error) {
 	l.mu.Unlock()
 	if loaded {
 		log.Printf("config: the stored config is missing; keeping the running config, the next change recreates it")
-		return nil, "", ErrStoredMissing
+		return nil, "", false, ErrStoredMissing
 	}
 	seed, err := l.localFile()
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 	if seed == nil {
-		return []byte{}, "", nil
+		return []byte{}, "", false, nil
 	}
 	if seed, err = l.stripSecrets(seed); err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
-	version, err = l.store.Save(ctx, seed, "")
-	if errors.Is(err, objstore.ErrConflict) {
-		return l.store.Load(ctx)
-	}
-	if err != nil {
-		return nil, "", err
-	}
-	log.Printf("config: seeded the state store from the local config file")
-	return seed, version, nil
+	return seed, "", true, nil
 }
 
 // localFile returns the local config file, or nil when there is none. A file
@@ -735,13 +762,14 @@ type State struct {
 	version  string
 	loaded   bool
 	unusable bool
+	seed     []byte
 }
 
 // Snapshot returns the loader's state, for Restore.
 func (l *Loader) Snapshot() State {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return State{data: l.stored, version: l.version, loaded: l.loaded, unusable: l.unusable}
+	return State{data: l.stored, version: l.version, loaded: l.loaded, unusable: l.unusable, seed: l.seed}
 }
 
 // Restore puts back a state from Snapshot. A caller that reloaded a config it
@@ -749,7 +777,7 @@ func (l *Loader) Snapshot() State {
 func (l *Loader) Restore(st State) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.stored, l.version, l.loaded, l.unusable = st.data, st.version, st.loaded, st.unusable
+	l.stored, l.version, l.loaded, l.unusable, l.seed = st.data, st.version, st.loaded, st.unusable, st.seed
 }
 
 // setState records a config read from or written to the store, or (with
@@ -757,7 +785,7 @@ func (l *Loader) Restore(st State) {
 func (l *Loader) setState(data []byte, version string, loaded bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.stored, l.version, l.loaded, l.unusable = data, version, loaded, false
+	l.stored, l.version, l.loaded, l.unusable, l.seed = data, version, loaded, false, nil
 }
 
 // decode unmarshals l.v and applies the defaults that are not viper defaults.

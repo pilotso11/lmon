@@ -201,6 +201,7 @@ func NewServerWithContext(ctx context.Context, cfg *config.Config, loader *confi
 		log.Printf("NewServerWithContext: %v", err)
 		return nil, fmt.Errorf("failed to set initial configuration: %w", err)
 	}
+	server.seed(ctx)
 
 	// Automatically stop the server when the context is cancelled.
 	go func() {
@@ -1562,7 +1563,33 @@ func (s *Server) reloadConfig(ctx context.Context) error {
 		s.loader.Restore(snap)
 		return &config.BadStoredError{Version: version, Err: fmt.Errorf("can't apply the stored config: %w", err)}
 	}
+	s.seed(ctx)
 	return nil
+}
+
+// seed writes the loader's pending seed, now that this node runs on it, so
+// a local config this node can't run never reaches the store. If another
+// instance seeded first, its config is applied instead; if that can't be
+// applied, this node stays on the local file and treats it as unusable.
+// The caller does not hold s.mu.
+func (s *Server) seed(ctx context.Context) {
+	theirs, err := s.loader.Seed(ctx)
+	if err != nil {
+		// The next change creates the object from the running config.
+		log.Printf("config: %v", err)
+		return
+	}
+	if theirs == nil {
+		return
+	}
+	s.mu.Lock()
+	err = s.replaceConfigLocked(ctx, theirs)
+	s.mu.Unlock()
+	if err != nil {
+		if _, err := s.loader.UseLocalFile(err); err != nil {
+			log.Printf("config: %v", err)
+		}
+	}
 }
 
 // StartStateRefresh checks the state store every interval for changes by

@@ -972,3 +972,58 @@ func TestUIChangeUndoneWhenRecreatingDeletedObjectFails(t *testing.T) {
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
 	assert.Contains(t, string(mustStored(t, fake)), "/mine")
 }
+
+func TestSeedTheMapperRejectsIsNotWritten(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	t.Setenv("LMON_WEB_PORT", "0")
+	t.Setenv("LMON_WEB_HOST", "127.0.0.1")
+	fake := objstoretest.New(t)
+	dir := t.TempDir()
+	rejected := "monitoring:\n  ping:\n    bad:\n      address: 10.0.0.1\n" // decodes; no amberthreshold
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(rejected), 0o600))
+	l := config.NewLoader("config.yaml", []string{dir})
+	l.SetStore(fake.Client().Object("config.yaml"))
+	cfg, err := l.Load()
+	require.NoError(t, err)
+
+	mon := monitors.NewService(ctx, time.Hour, time.Second, nil)
+	_, err = NewServerWithContext(ctx, cfg, l, mon, mapper.NewMapper(NewMockImplementations(&MockWebhookHandler{})))
+	assert.Error(t, err)
+	_, ok := fake.Object("config.yaml")
+	assert.False(t, ok, "a seed this node can't apply never reaches the store")
+}
+
+func TestSeedLosesRaceToAnotherInstance(t *testing.T) {
+	cases := map[string]struct {
+		theirs       string
+		wantDisk     string
+		wantUnusable bool
+	}{
+		"theirs applies":  {"monitoring:\n  interval: 60\n  disk:\n    theirs:\n      path: /theirs\n      threshold: 70\n", "disk_theirs", false},
+		"theirs rejected": {"monitoring:\n  ping:\n    bad:\n      address: 10.0.0.1\n", "disk_root", true},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			t.Setenv("LMON_WEB_PORT", "0")
+			t.Setenv("LMON_WEB_HOST", "127.0.0.1")
+			fake := objstoretest.New(t)
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(stateSeed), 0o600))
+			l := config.NewLoader("config.yaml", []string{dir})
+			l.SetStore(fake.Client().Object("config.yaml"))
+			cfg, err := l.Load()
+			require.NoError(t, err)
+
+			fake.SetObject("config.yaml", []byte(c.theirs)) // another instance seeds first
+			mon := monitors.NewService(ctx, time.Hour, time.Second, nil)
+			s, err := NewServerWithContext(ctx, cfg, l, mon, mapper.NewMapper(NewMockImplementations(&MockWebhookHandler{})))
+			require.NoError(t, err)
+			assert.NotNil(t, s.monitor.Get(c.wantDisk))
+			assert.Equal(t, c.wantUnusable, l.Unusable())
+			assert.Equal(t, c.theirs, string(mustStored(t, fake)), "their seed is not overwritten")
+		})
+	}
+}
