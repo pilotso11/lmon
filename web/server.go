@@ -1574,8 +1574,18 @@ func (s *Server) reloadConfig(ctx context.Context) error {
 // The caller does not hold s.mu.
 func (s *Server) seed(ctx context.Context) {
 	theirs, err := s.loader.Seed(ctx)
+	var bad *config.BadStoredError
+	if errors.As(err, &bad) {
+		// Another instance seeded something this node can't read: stay on
+		// the local file, at that object's version, as when it can't apply it.
+		s.loader.UseVersion(bad.Version)
+		if _, err := s.loader.UseLocalFile(bad); err != nil {
+			log.Printf("config: %v", err)
+		}
+		return
+	}
 	if err != nil {
-		// The next change creates the object from the running config.
+		// Still pending; the next refresh tries again.
 		log.Printf("config: %v", err)
 		return
 	}

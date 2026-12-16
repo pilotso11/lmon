@@ -1062,3 +1062,24 @@ func TestFailedSeedIsRetriedByRefresh(t *testing.T) {
 	assert.Contains(t, string(mustStored(t, fake)), "path: /", "a refresh writes the pending seed")
 	assert.NotNil(t, s.monitor.Get("disk_root"))
 }
+
+func TestSeedLosesRaceToUnreadableObject(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	garbage := []byte("monitoring: [\n")
+	s, err := startStateServerWith(ctx, t, fake, stateSeed, func() {
+		fake.SetObject("config.yaml", garbage) // another instance wins the seed with garbage
+	})
+	require.NoError(t, err)
+	s.Start(ctx)
+	assert.NotNil(t, s.monitor.Get("disk_root"), "on the local file")
+	assert.True(t, s.loader.Unusable())
+	assert.Equal(t, objstoretest.ETag(garbage), s.loader.Version())
+
+	res, body := PostTestRequest(ctx, t, s, "/api/config/disk/mine", config.DiskConfig{Path: "/mine", Threshold: 75})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	stored := string(mustStored(t, fake))
+	assert.Contains(t, stored, "/mine")
+	assert.Contains(t, stored, "path: /\n")
+}
