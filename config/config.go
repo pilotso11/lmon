@@ -264,12 +264,12 @@ type Loader struct {
 	store objstore.Backend
 	// omit lists secret keys the Save in progress leaves out of the store.
 	omit []string
+
+	mu sync.Mutex // guards the fields below, read by the refresh loop
 	// fromUI holds secret values set in the UI by the change in progress.
 	// Save writes them even when they equal this node's local file value.
 	// The web layer clears them when the change ends, saved or not.
-	fromUI map[string]string
-
-	mu      sync.Mutex // guards the fields below, read by the refresh loop
+	fromUI  map[string]string
 	version string
 	stored  []byte // the object as last loaded or saved; Save keeps its URLs
 	loaded  bool
@@ -625,9 +625,11 @@ func (l *Loader) ClearFromUI() {
 }
 
 // storedSecret decides what the store gets for a secret key. A value this
-// node has from the environment or its local file is never written: the
-// store keeps its own value (stored) instead. Any other running value was
-// set in the UI and is written. "" means leave the key out.
+// node has from the environment, or the default webhook URL, is never
+// written: the store keeps its own value (stored) instead. A value from the
+// local file is not written either, unless the change in progress set it in
+// the UI (SetFromUI). Any other running value is written. "" means leave the
+// key out.
 func (l *Loader) storedSecret(key, running, stored string) string {
 	local := ""
 	for _, sk := range secretKeys {
