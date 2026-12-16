@@ -719,3 +719,70 @@ func TestService_LateResultFromOldMonitorIsDropped(t *testing.T) {
 		})
 	}
 }
+
+// gatedMonitor counts checks. The first check blocks until release is
+// closed and reports red; later checks report green at once. It ignores ctx.
+type gatedMonitor struct {
+	*MockMonitor
+	started atomic.Int64
+	release chan struct{}
+}
+
+func newGatedMonitor() *gatedMonitor {
+	return &gatedMonitor{MockMonitor: NewMockMonitor("gated", "test"), release: make(chan struct{})}
+}
+
+func (g *gatedMonitor) Check(context.Context) Result {
+	if g.started.Inc() == 1 {
+		<-g.release
+		return Result{Status: RAGRed, Value: "late"}
+	}
+	return Result{Status: RAGGreen, Value: "ok"}
+}
+
+// TestService_ChecksOfOneMonitorDoNotOverlap: while Add's first check runs,
+// loop ticks must not start a second check of the same monitor, or results
+// would be stored out of order.
+func TestService_ChecksOfOneMonitorDoNotOverlap(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s := NewService(ctx, time.Hour, 0, nil) // no ticks of its own
+	g := newGatedMonitor()
+	s.Add(ctx, g)
+	require.Eventually(t, func() bool { return g.started.Load() == 1 }, time.Second, time.Millisecond)
+
+	for range 5 {
+		s.checkMonitors(ctx) // ticks while the first check is in flight
+	}
+	time.Sleep(20 * time.Millisecond)
+	assert.Equal(t, int64(1), g.started.Load(), "a tick started a check while one was in flight")
+
+	close(g.release)
+	assert.Eventually(t, func() bool {
+		s.checkMonitors(ctx)
+		return g.started.Load() >= 2
+	}, time.Second, time.Millisecond, "checks resume once the running one returns")
+}
+
+// TestService_SupersededCheckResultIsDropped: a check that ignores its
+// timeout no longer holds off the next one, but its late result must not
+// overwrite the newer one.
+func TestService_SupersededCheckResultIsDropped(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	push := NewMockPush()
+	s := NewService(ctx, 30*time.Millisecond, 10*time.Millisecond, push.Push)
+	g := newGatedMonitor()
+	s.Add(ctx, g)
+
+	// The first check's timeout passes; a tick starts a newer check, which is green.
+	require.Eventually(t, func() bool {
+		r, ok := s.Results()[g.Name()]
+		return ok && r.Status == RAGGreen
+	}, time.Second, time.Millisecond)
+
+	close(g.release) // the first check returns red, late
+	assert.Never(t, func() bool {
+		return s.Results()[g.Name()].Status != RAGGreen || push.Calls.Size() > 0
+	}, 100*time.Millisecond, time.Millisecond, "late red result from the superseded check was stored")
+}
