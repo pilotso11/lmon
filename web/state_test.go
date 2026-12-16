@@ -193,6 +193,20 @@ func TestUIWebhookLocalURLRetriedAfterConflict(t *testing.T) {
 	assert.NotContains(t, stored, other)
 }
 
+func TestUIDefaultWebhookURLStoredAfterConflict(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+	s.Start(ctx)
+	const defaultURL = "http://localhost:8080/testhook" // config.defaultWebhookURL
+
+	otherInstance(t, fake, func(c *config.Config) { c.Webhook.URL = "https://hooks.example/other" })
+	res, body := PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: true, URL: defaultURL})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	assert.Contains(t, string(mustStored(t, fake)), "url: "+defaultURL)
+}
+
 func TestRefreshReloadsUsers(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
