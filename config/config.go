@@ -417,20 +417,15 @@ func (l *Loader) UseLocalFile(reason error) (*Config, error) {
 
 func (l *Loader) useLocalFile(version string, reason error) (*Config, error) {
 	log.Printf("config: the stored config can't be used (%v); using the local config file; the next change replaces the stored config", reason)
-	local, err := l.localFile()
-	if err != nil {
-		return nil, err
-	}
 	l.v = viper.New()
 	cfg, err := l.readLocal()
 	if err != nil {
 		return nil, err
 	}
-	if local == nil {
-		local = []byte{}
-	}
+	// Nothing usable is stored, so Save has no stored URLs to keep. The local
+	// file's must not stand in for them: they would be written to the store.
 	l.mu.Lock()
-	l.stored, l.version, l.loaded, l.unusable = local, version, true, true
+	l.stored, l.version, l.loaded, l.unusable = []byte{}, version, true, true
 	l.mu.Unlock()
 	return cfg, nil
 }

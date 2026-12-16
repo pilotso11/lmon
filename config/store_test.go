@@ -457,3 +457,26 @@ database:
 	require.NoError(t, err)
 	assert.Equal(t, "https://hooks.example/from-ui", got.Webhook.URL)
 }
+
+const secretLocal = seedYAML + `webhook:
+  enabled: true
+  url: https://hooks.example/file-token
+database:
+  url: postgres://u:file-pass@db/lmon
+`
+
+func TestStore_FallbackSaveKeepsLocalSecretsOut(t *testing.T) {
+	fake := objstoretest.New(t)
+	fake.SetObject("config.yaml", []byte("monitoring: [\n")) // unusable: runs on the local file
+	l := storeLoader(t, fake, secretLocal)
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	require.Equal(t, "https://hooks.example/file-token", cfg.Webhook.URL)
+
+	cfg.Monitoring.Interval = 9
+	require.NoError(t, l.Save(cfg))
+	stored := string(mustObject(t, fake))
+	assert.Contains(t, stored, "interval: 9")
+	assert.NotContains(t, stored, "file-token")
+	assert.NotContains(t, stored, "file-pass")
+}
