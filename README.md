@@ -331,6 +331,11 @@ config and the users in an S3-compatible store (for example Cloudflare R2), set:
   next change in the UI replaces it.
 - A webhook or database URL that comes from `LMON_WEBHOOK_URL` or
   `LMON_DATABASE_URL` is not written to the store.
+- `webhook.url` and `database.url` from the local config file are not copied
+  into the store when it is seeded, and later saves leave them out too. The
+  instance that has them in its file keeps using them; other instances need
+  them from their own file, the environment, or the UI (a URL set in the UI is
+  stored).
 
 ---
 

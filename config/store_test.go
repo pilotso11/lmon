@@ -45,7 +45,8 @@ func TestStore_SeedsFromLocalFileOnce(t *testing.T) {
 	assert.Equal(t, 42, cfg.Monitoring.Interval)
 	stored, ok := fake.Object("config.yaml")
 	require.True(t, ok)
-	assert.Equal(t, seedYAML, string(stored))
+	assert.Contains(t, string(stored), "interval: 42")
+	assert.Contains(t, string(stored), "path: /")
 	require.NoError(t, l.Ready())
 
 	// Later starts ignore the local file.
@@ -93,7 +94,7 @@ func TestStore_NoLocalFileDoesNotSeed(t *testing.T) {
 	assert.Equal(t, 42, cfg.Monitoring.Interval)
 	stored, ok := fake.Object("config.yaml")
 	require.True(t, ok)
-	assert.Equal(t, seedYAML, string(stored))
+	assert.Contains(t, string(stored), "interval: 42")
 
 	changed, err = a.Changed(t.Context())
 	require.NoError(t, err)
@@ -268,7 +269,7 @@ func TestStore_EnvSecretsNotWritten(t *testing.T) {
 	stored, _ := fake.Object("config.yaml")
 	assert.NotContains(t, string(stored), "secret-token")
 	assert.NotContains(t, string(stored), "secret-pass")
-	assert.Contains(t, string(stored), "https://hooks.example/from-file")
+	assert.NotContains(t, string(stored), "from-file", "file URLs are not seeded either")
 }
 
 func TestStore_ChangedWhenObjectDeleted(t *testing.T) {
@@ -417,4 +418,42 @@ func mustObject(t *testing.T, fake *objstoretest.Server) []byte {
 	data, ok := fake.Object("config.yaml")
 	require.True(t, ok)
 	return data
+}
+
+func TestStore_SeedLeavesSecretURLsLocal(t *testing.T) {
+	fake := objstoretest.New(t)
+	local := seedYAML + `webhook:
+  enabled: true
+  url: https://hooks.example/file-token
+database:
+  url: postgres://u:file-pass@db/lmon
+  retention_days: 3
+`
+	l := storeLoader(t, fake, local)
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	assert.Equal(t, "https://hooks.example/file-token", cfg.Webhook.URL, "this node still uses the file's URLs")
+	assert.Equal(t, "postgres://u:file-pass@db/lmon", cfg.Database.URL)
+
+	stored := string(mustObject(t, fake))
+	assert.NotContains(t, stored, "file-token")
+	assert.NotContains(t, stored, "file-pass")
+	assert.Contains(t, stored, "interval: 42", "everything else is seeded")
+	assert.Contains(t, stored, "retention_days: 3")
+
+	// Saves keep them out too.
+	cfg.Monitoring.Interval = 5
+	require.NoError(t, l.Save(cfg))
+	stored = string(mustObject(t, fake))
+	assert.NotContains(t, stored, "file-token")
+	assert.NotContains(t, stored, "file-pass")
+
+	// A URL set in the UI is not a local secret: it is stored.
+	cfg.Webhook.URL = "https://hooks.example/from-ui"
+	require.NoError(t, l.Save(cfg))
+	assert.Contains(t, string(mustObject(t, fake)), "https://hooks.example/from-ui")
+	other := storeLoader(t, fake, "")
+	got, err := other.Load()
+	require.NoError(t, err)
+	assert.Equal(t, "https://hooks.example/from-ui", got.Webhook.URL)
 }

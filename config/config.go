@@ -473,8 +473,84 @@ func (l *Loader) Reload(ctx context.Context) (*Config, error) {
 		l.v = old
 		return nil, &BadStoredError{Version: version, Err: err}
 	}
+	l.useLocalSecrets(cfg)
 	l.setState(data, version, true)
 	return cfg, nil
+}
+
+// secretKeys may hold credentials. Values for them from the environment or
+// the local config file stay on this node: they are not seeded or saved to
+// the store.
+var secretKeys = []struct{ key, env string }{
+	{"webhook.url", "LMON_WEBHOOK_URL"},
+	{"database.url", "LMON_DATABASE_URL"},
+}
+
+// stripSecrets returns a seed without the secret keys.
+func (l *Loader) stripSecrets(seed []byte) ([]byte, error) {
+	if len(bytes.TrimSpace(seed)) == 0 {
+		return seed, nil
+	}
+	v := viper.New()
+	v.SetConfigType(l.cfgType)
+	if err := v.ReadConfig(bytes.NewReader(seed)); err != nil {
+		return nil, fmt.Errorf("error reading config file: %w", err)
+	}
+	settings := v.AllSettings()
+	for _, sk := range secretKeys {
+		section, field, _ := strings.Cut(sk.key, ".")
+		if m, ok := settings[section].(map[string]any); ok {
+			delete(m, field)
+		}
+	}
+	out := viper.New()
+	out.SetConfigType(l.cfgType)
+	if err := out.MergeConfigMap(settings); err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	if err := out.WriteConfigTo(&buf); err != nil {
+		return nil, fmt.Errorf("error seeding config: %w", err)
+	}
+	return buf.Bytes(), nil
+}
+
+// useLocalSecrets fills secret keys the stored config does not set (and the
+// environment does not override) from the local config file, so this node
+// keeps using the URLs that were not seeded.
+func (l *Loader) useLocalSecrets(cfg *Config) {
+	for _, sk := range secretKeys {
+		if os.Getenv(sk.env) != "" || l.v.InConfig(sk.key) {
+			continue
+		}
+		local := l.localValue(sk.key)
+		if local == "" {
+			continue
+		}
+		switch sk.key {
+		case "webhook.url":
+			cfg.Webhook.URL = local
+		case "database.url":
+			cfg.Database.URL = local
+		}
+	}
+}
+
+// localValue returns key from the local config file, or "" if it has none or
+// can't be read.
+func (l *Loader) localValue(key string) string {
+	v := l.fileViper()
+	if v.ReadInConfig() != nil {
+		return ""
+	}
+	return v.GetString(key)
+}
+
+// isLocalSecret reports whether value is the local file's value for a secret
+// key while the config lives in the store. Save keeps such a value out of the
+// store, as it does for one from the environment.
+func (l *Loader) isLocalSecret(key, value string) bool {
+	return l.store != nil && value != "" && value == l.localValue(key)
 }
 
 // fetch gets the stored config. A missing object is seeded from the local
@@ -502,6 +578,9 @@ func (l *Loader) fetch(ctx context.Context) ([]byte, string, error) {
 	}
 	if seed == nil {
 		return []byte{}, "", nil
+	}
+	if seed, err = l.stripSecrets(seed); err != nil {
+		return nil, "", err
 	}
 	version, err = l.store.Save(ctx, seed, "")
 	if errors.Is(err, objstore.ErrConflict) {
@@ -918,7 +997,7 @@ func (l *Loader) saveClusterSettings(config *Config, fileDatabaseURL string) {
 	// Save Database config if URL is set
 	if config.Database.URL != "" {
 		// A URL from the environment can hold a password, so keep it out of the file.
-		if os.Getenv("LMON_DATABASE_URL") == "" {
+		if os.Getenv("LMON_DATABASE_URL") == "" && !l.isLocalSecret("database.url", config.Database.URL) {
 			l.v.Set("database.url", config.Database.URL)
 		} else if fileDatabaseURL != "" {
 			l.v.Set("database.url", fileDatabaseURL)
@@ -961,12 +1040,13 @@ func (l *Loader) fileValue(key string) (string, error) {
 }
 
 // saveWebhook writes the webhook section. A URL from LMON_WEBHOOK_URL is a
-// credential, so the file keeps its own URL instead.
+// credential, so the file keeps its own URL instead. With a store, so is a
+// URL from the local config file.
 func (l *Loader) saveWebhook(wh WebhookConfig, fileURL string) {
 	l.v.Set("webhook.enabled", wh.Enabled)
 	// A webhook URL is a credential, so one from the environment stays out of the file.
 	// Keep the file's own URL so the env value doesn't replace it with the default.
-	if os.Getenv("LMON_WEBHOOK_URL") == "" {
+	if os.Getenv("LMON_WEBHOOK_URL") == "" && !l.isLocalSecret("webhook.url", wh.URL) {
 		l.v.Set("webhook.url", wh.URL)
 	} else {
 		// Without this the default test URL would be written when the file has none.

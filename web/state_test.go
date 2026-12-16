@@ -761,3 +761,41 @@ func TestStartupFailsWhenLocalConfigIsRejectedToo(t *testing.T) {
 	_, err = NewServerWithContext(ctx, cfg, l, mon, mapper.NewMapper(NewMockImplementations(&MockWebhookHandler{})))
 	assert.Error(t, err, "file mode keeps failing at startup")
 }
+
+func TestSeededConfigLeavesWebhookURLLocalButWorking(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	got := make(chan struct{}, 1)
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case got <- struct{}{}:
+		default:
+		}
+	}))
+	defer hook.Close()
+
+	t.Setenv("LMON_WEB_PORT", "0")
+	t.Setenv("LMON_WEB_HOST", "127.0.0.1")
+	dir := t.TempDir()
+	local := stateSeed + "webhook:\n  enabled: true\n  url: " + hook.URL + "/secret-path\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(local), 0o600))
+	fake := objstoretest.New(t)
+	l := config.NewLoader("config.yaml", []string{dir})
+	l.SetStore(fake.Client().Object("config.yaml"))
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	mon := monitors.NewService(ctx, time.Hour, time.Second, nil)
+	s, err := NewServerWithContext(ctx, cfg, l, mon, mapper.NewMapper(NewMockImplementations(&MockWebhookHandler{})))
+	require.NoError(t, err)
+
+	stored, _ := fake.Object("config.yaml")
+	assert.NotContains(t, string(stored), "secret-path")
+	assert.NotContains(t, string(stored), "url:")
+
+	s.SendWebhook("test")
+	select {
+	case <-got:
+	case <-time.After(2 * time.Second):
+		t.Fatal("webhook not sent to the URL from the local file")
+	}
+}
