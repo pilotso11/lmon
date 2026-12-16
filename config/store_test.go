@@ -555,3 +555,24 @@ func loadAndSeed(t *testing.T, l *Loader) (*Config, error) {
 	}
 	return cfg, nil
 }
+
+func TestStore_SetFromUI(t *testing.T) {
+	fake := objstoretest.New(t)
+	l := storeLoader(t, fake, secretLocal)
+	cfg, err := loadAndSeed(t, l)
+	require.NoError(t, err)
+
+	// Equal to the local file's URL, but set in the UI: written.
+	l.SetFromUI("webhook.url", cfg.Webhook.URL)
+	require.NoError(t, l.Save(cfg))
+	assert.Contains(t, string(mustObject(t, fake)), "file-token")
+
+	// The mark is for one Save only.
+	t.Setenv("LMON_WEBHOOK_URL", "https://hooks.example/env-token")
+	cfg.Webhook.URL = "https://hooks.example/env-token"
+	l.SetFromUI("webhook.url", cfg.Webhook.URL)
+	require.NoError(t, l.Save(cfg))
+	stored := string(mustObject(t, fake))
+	assert.NotContains(t, stored, "env-token", "a value from the environment is never written")
+	assert.Contains(t, stored, "file-token", "the store keeps its own value")
+}

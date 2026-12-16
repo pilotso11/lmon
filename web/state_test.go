@@ -1168,3 +1168,30 @@ func TestChangeNotReappliedOverUnusableStoredConfig(t *testing.T) {
 	assert.Equal(t, 1, calls, "applied once")
 	assert.Contains(t, string(mustStored(t, fake)), "title: changed")
 }
+
+// A URL set in the UI is written as requested, even when it equals this
+// node's local file value.
+func TestUIWebhookURLEqualToLocalValueIsStored(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	const local, stored = "https://hooks.example/local", "https://hooks.example/stored"
+	fake := objstoretest.New(t)
+	fake.SetObject("config.yaml", []byte(stateSeed+"webhook:\n  enabled: true\n  url: "+stored+"\n"))
+	s, err := startStateServerWith(ctx, t, fake, stateSeed+"webhook:\n  url: "+local+"\n", nil)
+	require.NoError(t, err)
+	s.Start(ctx)
+	s.mu.Lock()
+	require.Equal(t, stored, s.config.Webhook.URL, "the stored URL wins over the local one")
+	s.mu.Unlock()
+
+	res, body := PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: true, URL: local})
+	require.Equal(t, http.StatusOK, res.StatusCode, body)
+	assert.Contains(t, string(mustStored(t, fake)), "url: "+local, "written as requested")
+
+	otherInstance(t, fake, func(c *config.Config) { c.Monitoring.Interval = 45 })
+	s.refreshState(ctx)
+	s.mu.Lock()
+	assert.Equal(t, local, s.config.Webhook.URL, "kept after a reload")
+	s.mu.Unlock()
+	assert.Contains(t, string(mustStored(t, fake)), "url: "+local)
+}

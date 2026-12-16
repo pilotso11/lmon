@@ -1023,6 +1023,9 @@ func (s *Server) handleUpdateWebhook(ctx context.Context) http.HandlerFunc {
 			if keepURL {
 				// Read at apply time: after a reload the stored URL may be new.
 				wh.URL = s.config.Webhook.URL
+			} else {
+				// Stored as set, even if it equals this node's local value.
+				s.loader.SetFromUI("webhook.url", wh.URL)
 			}
 			s.config.Webhook = wh
 			return nil
