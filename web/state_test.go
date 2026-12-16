@@ -1209,11 +1209,22 @@ func TestSettingsWarnsWhenUsersNotLoaded(t *testing.T) {
 	rec := do(t, s, http.MethodGet, "/config", testAdmin, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), `id="users-load-error"`)
-	assert.Contains(t, rec.Body.String(), "fieldset class=\"d-flex gap-2 w-100 border-0 p-0 m-0\" disabled")
+	assert.Regexp(t, `id="add-user-fields"[^>]* disabled`, rec.Body.String())
 
 	fake.SetObject("users.json", []byte(`{"users":[]}`))
 	s.refreshState(ctx)
 	rec = do(t, s, http.MethodGet, "/config", testAdmin, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
-	assert.NotContains(t, rec.Body.String(), `id="users-load-error"`)
+	body := rec.Body.String()
+	assert.NotContains(t, body, `id="users-load-error"`)
+	assert.NotContains(t, body, `id="users-refresh-error"`)
+	assert.NotRegexp(t, `id="add-user-fields"[^>]* disabled`, body)
+
+	// Loaded, then a refresh fails: a lighter warning, and the form stays on.
+	fake.SetObject("users.json", []byte("{"))
+	s.refreshState(ctx)
+	rec = do(t, s, http.MethodGet, "/config", testAdmin, nil)
+	body = rec.Body.String()
+	assert.Contains(t, body, `id="users-refresh-error"`)
+	assert.NotRegexp(t, `id="add-user-fields"[^>]* disabled`, body)
 }

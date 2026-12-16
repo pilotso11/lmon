@@ -567,12 +567,27 @@ func TestStore_SetFromUI(t *testing.T) {
 	require.NoError(t, l.Save(cfg))
 	assert.Contains(t, string(mustObject(t, fake)), "file-token")
 
-	// The mark is for one Save only.
+	// The mark stays after a Save, so a retried change still writes it over
+	// what another instance stored.
+	assert.Equal(t, cfg.Webhook.URL, l.storedSecret("webhook.url", cfg.Webhook.URL, "https://hooks.example/other"))
+
+	// A value from the environment is never written, even if set in the UI.
 	t.Setenv("LMON_WEBHOOK_URL", "https://hooks.example/env-token")
 	cfg.Webhook.URL = "https://hooks.example/env-token"
 	l.SetFromUI("webhook.url", cfg.Webhook.URL)
 	require.NoError(t, l.Save(cfg))
 	stored := string(mustObject(t, fake))
-	assert.NotContains(t, stored, "env-token", "a value from the environment is never written")
+	assert.NotContains(t, stored, "env-token")
 	assert.Contains(t, stored, "file-token", "the store keeps its own value")
+}
+
+func TestStore_SetFromUIDefaultURLNotWritten(t *testing.T) {
+	fake := objstoretest.New(t)
+	l := storeLoader(t, fake, secretLocal)
+	cfg, err := loadAndSeed(t, l)
+	require.NoError(t, err)
+	cfg.Webhook.URL = defaultWebhookURL
+	l.SetFromUI("webhook.url", cfg.Webhook.URL)
+	require.NoError(t, l.Save(cfg))
+	assert.NotContains(t, string(mustObject(t, fake)), defaultWebhookURL)
 }

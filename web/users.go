@@ -40,12 +40,17 @@ func (s *Server) serveWithAuth(w http.ResponseWriter, r *http.Request) {
 
 // pageAuthData is merged into every page's template data.
 func (s *Server) pageAuthData(r *http.Request) map[string]any {
+	data := map[string]any{"AuthEnabled": false, "User": (*auth.User)(nil), "IsAdmin": true, "AdminEmail": "", "UsersError": "", "UsersLoaded": true}
 	store := s.authStore()
 	if store == nil {
-		return map[string]any{"AuthEnabled": false, "User": (*auth.User)(nil), "IsAdmin": true, "AdminEmail": "", "UsersError": ""}
+		return data
 	}
-	data := map[string]any{"AuthEnabled": true, "User": (*auth.User)(nil), "IsAdmin": false, "AdminEmail": store.AdminEmail(), "UsersError": ""}
-	if err := store.LoadError(); err != nil {
+	data["AuthEnabled"] = true
+	data["IsAdmin"] = false
+	data["AdminEmail"] = store.AdminEmail()
+	loaded, err := store.LoadState()
+	data["UsersLoaded"] = loaded
+	if err != nil {
 		data["UsersError"] = err.Error()
 	}
 	if u, ok := auth.UserFromContext(r.Context()); ok {

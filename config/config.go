@@ -264,8 +264,9 @@ type Loader struct {
 	store objstore.Backend
 	// omit lists secret keys the Save in progress leaves out of the store.
 	omit []string
-	// fromUI holds secret values set in the UI for the next Save, which
-	// writes them as set even when they equal this node's local value.
+	// fromUI holds the last value set in the UI for each secret key. While
+	// the running value is that value, Save writes it even when it equals
+	// this node's local value. It stays across Saves, so retries keep it.
 	fromUI map[string]string
 
 	mu      sync.Mutex // guards the fields below, read by the refresh loop
@@ -603,9 +604,9 @@ func (l *Loader) localValue(key string) string {
 	return v.GetString(key)
 }
 
-// SetFromUI records that value for a secret key was set in the UI, so the
-// next Save writes it as set. A value from the environment is still never
-// written.
+// SetFromUI records that value for a secret key was set in the UI, so Save
+// writes it as set while it is the running value. A value from the
+// environment, or the default webhook URL, is still never written.
 func (l *Loader) SetFromUI(key, value string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -626,20 +627,20 @@ func (l *Loader) storedSecret(key, running, stored string) string {
 			local = os.Getenv(sk.env)
 		}
 	}
-	l.mu.Lock()
-	ui, fromUI := l.fromUI[key]
-	l.mu.Unlock()
-	if fromUI && ui == running && local == "" {
-		return running // set in the UI: write it even if the local file has it
-	}
-	if local == "" {
-		local = l.localValue(key)
-	}
 	if local != "" && running == local {
 		return stored
 	}
 	if key == "webhook.url" && running == defaultWebhookURL {
 		return stored // a default nobody set would override other nodes' URLs
+	}
+	l.mu.Lock()
+	ui, fromUI := l.fromUI[key]
+	l.mu.Unlock()
+	if fromUI && ui == running {
+		return running // set in the UI: write it even if the local file has it
+	}
+	if file := l.localValue(key); file != "" && running == file {
+		return stored
 	}
 	return running
 }
@@ -918,12 +919,6 @@ func (l *Loader) Save(config *Config) error {
 		return err
 	}
 	l.omit = nil
-	defer func() {
-		// The marks are for this Save only; a retried change marks again.
-		l.mu.Lock()
-		l.fromUI = nil
-		l.mu.Unlock()
-	}()
 	// Write from a fresh viper without env bindings: viper writes bound env
 	// values into the file, and LMON_DATABASE_URL and LMON_WEBHOOK_URL hold secrets.
 	fileWebhookURL, err := l.fileValue("webhook.url")

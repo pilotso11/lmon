@@ -1,12 +1,18 @@
 {{ define "config-users" }}
 <div class="card-header">Users</div>
 <div class="card-body" id="users-card-body" data-current-user="{{ if .User }}{{ .User.Email }}{{ end }}">
-    {{ if .UsersError }}
+    {{ if not .UsersLoaded }}
     <div class="alert alert-warning" role="alert" id="users-load-error">
         <strong>The users list could not be loaded.</strong>
         Only {{ .AdminEmail }} can sign in, and users can't be added or changed
         until it loads. Fix the cause below (for example the users file in the
         deployment config); lmon retries on its own.
+        <div class="small font-monospace mt-1">{{ .UsersError }}</div>
+    </div>
+    {{ else if .UsersError }}
+    <div class="alert alert-warning" role="alert" id="users-refresh-error">
+        <strong>The users list could not be refreshed.</strong>
+        lmon uses the list it last loaded, and changes may fail until a refresh works.
         <div class="small font-monospace mt-1">{{ .UsersError }}</div>
     </div>
     {{ end }}
@@ -24,7 +30,7 @@
         </tbody>
     </table>
     <form id="add-user-form" class="d-flex gap-2" aria-label="Add user">
-        <fieldset class="d-flex gap-2 w-100 border-0 p-0 m-0"{{ if .UsersError }} disabled{{ end }}>
+        <fieldset id="add-user-fields" class="d-flex gap-2 w-100 border-0 p-0 m-0"{{ if not .UsersLoaded }} disabled{{ end }}>
         <input type="email" class="form-control" id="user-email" placeholder="email@example.com" required />
         <select class="form-select" id="user-role" style="width: 8rem">
             <option value="view" selected>view</option>

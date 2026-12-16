@@ -61,10 +61,12 @@ var (
 // Store holds the users in memory. Every change is saved before it is
 // visible, so the backend and memory never disagree.
 type Store struct {
-	mu    sync.RWMutex // guards users and loadErr
+	mu    sync.RWMutex // guards users, ready and loadErr
 	users map[string]Role
 	admin string
-	// loadErr is why the users have not loaded yet; nil once they have.
+	// ready mirrors loaded for readers that must not wait on wmu.
+	ready bool
+	// loadErr is why the last load or refresh failed; nil once one succeeds.
 	loadErr error
 
 	// wmu serialises loads and saves, which can be slow, so that lookups
@@ -122,10 +124,9 @@ func (s *Store) Refresh(ctx context.Context) error {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
 	wasLoaded := s.loaded
-	if err := s.reload(ctx); err != nil {
-		if !s.loaded {
-			s.setLoadErr(err)
-		}
+	err := s.reload(ctx)
+	s.setLoadErr(err)
+	if err != nil {
 		return err
 	}
 	if !wasLoaded {
@@ -260,6 +261,7 @@ func parseUsers(name, admin string, data []byte) (map[string]Role, error) {
 func (s *Store) set(users map[string]Role, version string) {
 	s.mu.Lock()
 	s.users = users
+	s.ready = true
 	s.loadErr = nil
 	s.mu.Unlock()
 	s.version = version
@@ -284,12 +286,13 @@ func (s *Store) setLoadErr(err error) {
 	s.mu.Unlock()
 }
 
-// LoadError says why the users have not loaded, or nil once they have. Until
-// they load, only the env-var admin can sign in and changes are refused.
-func (s *Store) LoadError() error {
+// LoadState says why the last load or refresh failed, or nil if it worked.
+// loaded is false until the users first load; until then only the env-var
+// admin can sign in and changes are refused.
+func (s *Store) LoadState() (loaded bool, err error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.loadErr
+	return s.ready, s.loadErr
 }
 
 // List returns the users from the file, sorted by email. It does not include
