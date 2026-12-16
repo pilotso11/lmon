@@ -224,3 +224,20 @@ func TestObjectStore_SeedConflictLoadsWinner(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []User{{Email: "winner@example.com", Role: RoleAdmin}}, s.List())
 }
+
+func TestObjectStore_EmptiedWhileRunningKeepsUsers(t *testing.T) {
+	for name, body := range map[string]string{"empty": "", "whitespace": " \n\t"} {
+		t.Run(name, func(t *testing.T) {
+			fake := objstoretest.New(t)
+			s := newObjectStore(t, fake)
+			require.NoError(t, s.Create("a@example.com", RoleView))
+
+			fake.SetObject("users.json", []byte(body))
+			require.NoError(t, s.Refresh(t.Context()))
+			_, ok := s.Lookup("a@example.com")
+			assert.True(t, ok, "users kept in memory")
+			stored, _ := fake.Object("users.json")
+			assert.Contains(t, string(stored), "a@example.com", "written back from memory")
+		})
+	}
+}

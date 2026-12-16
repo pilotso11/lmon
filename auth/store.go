@@ -130,8 +130,8 @@ func (s *Store) Refresh(ctx context.Context) error {
 
 // reload reads the backend into memory. A missing or empty users file is
 // written as an empty list now, so a store lmon can't write fails at startup
-// rather than on the first change in the UI. One that goes missing after it
-// was loaded is written back from memory. The caller holds s.wmu, or owns
+// rather than on the first change in the UI. One that goes missing or empty
+// after it was loaded is written back from memory. The caller holds s.wmu, or owns
 // s before anyone else sees it.
 func (s *Store) reload(ctx context.Context) error {
 	for attempt := 0; ; attempt++ {
@@ -157,14 +157,17 @@ func (s *Store) reload(ctx context.Context) error {
 				return err
 			}
 		}
-		if missing && s.loaded {
-			// Deleted while running: recreate it from memory rather than
-			// dropping every user.
-			log.Printf("users: %s is missing; recreating it from the users in memory", s.name)
+		if s.loaded {
+			// Deleted or emptied while running: write it back from memory
+			// rather than dropping every user. A deleted object is created
+			// again; an emptied one is replaced at its version.
+			log.Printf("users: %s is missing or empty; writing it back from the users in memory", s.name)
 			s.mu.RLock()
 			users = maps.Clone(s.users)
 			s.mu.RUnlock()
-			version = ""
+			if missing {
+				version = ""
+			}
 		}
 		version, err = s.write(ctx, users, version)
 		if errors.Is(err, objstore.ErrConflict) && attempt == 0 {
