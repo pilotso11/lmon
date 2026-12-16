@@ -199,7 +199,10 @@ func TestUIDefaultWebhookURLStoredAfterConflict(t *testing.T) {
 	fake := objstoretest.New(t)
 	s := startStateServer(ctx, t, fake)
 	s.Start(ctx)
-	const defaultURL = "http://localhost:8080/testhook" // config.defaultWebhookURL
+	s.mu.Lock()
+	defaultURL := s.config.Webhook.URL // stateSeed sets no URL, so this is the default
+	s.mu.Unlock()
+	require.NotEmpty(t, defaultURL)
 
 	otherInstance(t, fake, func(c *config.Config) { c.Webhook.URL = "https://hooks.example/other" })
 	res, body := PostTestRequest(ctx, t, s, "/api/config/webhook", config.WebhookConfig{Enabled: true, URL: defaultURL})
