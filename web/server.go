@@ -184,7 +184,7 @@ func NewServerWithContext(ctx context.Context, cfg *config.Config, loader *confi
 	server.setupRoutes(ctx)
 
 	err = server.SetConfig(ctx, cfg.Monitoring)
-	if err != nil && loader.UsesStore() {
+	if err != nil && loader.UsesStore() && loader.Ready() == nil {
 		// A stored config that can't be applied must not stop lmon, or every
 		// restart fails the same way. Run on the local file as when the store
 		// is unreachable; the next change replaces it, a refresh retries it.

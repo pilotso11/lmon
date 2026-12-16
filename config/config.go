@@ -415,6 +415,11 @@ func (l *Loader) UseLocalFile(reason error) (*Config, error) {
 	if l.store == nil {
 		return nil, errors.New("config: no state store")
 	}
+	if l.Ready() != nil {
+		// Load already fell back because the store was unreachable: nothing
+		// was read, so nothing can be marked unusable.
+		return nil, errors.New("config: the stored config was never read")
+	}
 	return l.useLocalFile(l.Version(), reason)
 }
 

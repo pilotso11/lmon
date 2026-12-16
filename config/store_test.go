@@ -497,3 +497,14 @@ func TestStore_EmptyStoredURLUsesLocalValue(t *testing.T) {
 	stored := string(mustObject(t, fake))
 	assert.NotContains(t, stored, "url:", "neither the local nor an empty URL is written")
 }
+
+func TestStore_UseLocalFileNeedsAStoreRead(t *testing.T) {
+	fake := objstoretest.New(t)
+	fake.Fail(http.StatusServiceUnavailable)
+	l := storeLoader(t, fake, seedYAML)
+	_, err := l.Load() // unreachable: falls back, not loaded
+	require.NoError(t, err)
+	_, err = l.UseLocalFile(errors.New("rejected"))
+	assert.Error(t, err, "nothing was read from the store, so nothing is unusable")
+	assert.ErrorIs(t, l.Ready(), ErrNotLoaded, "still refuses changes")
+}

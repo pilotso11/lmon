@@ -895,3 +895,25 @@ func TestUnusableStoredConfigTriedOncePerVersion(t *testing.T) {
 		assert.NotNil(t, s.monitor.Get("disk_root"))
 	}
 }
+
+func TestStartupUnreachableStoreAndRejectedLocalConfigStaysNotLoaded(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	t.Setenv("LMON_WEB_PORT", "0")
+	t.Setenv("LMON_WEB_HOST", "127.0.0.1")
+	fake := objstoretest.New(t)
+	fake.Fail(http.StatusServiceUnavailable)
+	dir := t.TempDir()
+	rejected := "monitoring:\n  ping:\n    bad:\n      address: 10.0.0.1\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(rejected), 0o600))
+	l := config.NewLoader("config.yaml", []string{dir})
+	l.SetStore(fake.Client().Object("config.yaml"))
+	cfg, err := l.Load()
+	require.NoError(t, err)
+
+	mon := monitors.NewService(ctx, time.Hour, time.Second, nil)
+	_, err = NewServerWithContext(ctx, cfg, l, mon, mapper.NewMapper(NewMockImplementations(&MockWebhookHandler{})))
+	assert.Error(t, err, "the local config is what was rejected")
+	assert.ErrorIs(t, l.Ready(), config.ErrNotLoaded, "the store was never read")
+	assert.False(t, l.Unusable())
+}
