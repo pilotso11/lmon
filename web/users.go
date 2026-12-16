@@ -65,8 +65,10 @@ func writeUserError(w http.ResponseWriter, err error) {
 		code = http.StatusForbidden
 	case errors.Is(err, auth.ErrNotFound):
 		code = http.StatusNotFound
-	case errors.Is(err, auth.ErrExists):
+	case errors.Is(err, auth.ErrExists), errors.Is(err, auth.ErrConflict):
 		code = http.StatusConflict
+	case errors.Is(err, auth.ErrNotLoaded):
+		code = http.StatusServiceUnavailable
 	}
 	auth.WriteJSONError(w, code, err.Error())
 }

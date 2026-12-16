@@ -263,6 +263,7 @@ All config options can be set with the `LMON_` prefix. Examples:
 - `LMON_MONITORING_DISK_NAS_ICON=hdd-network`
 - `LMON_ADMIN_EMAIL=you@example.com` — turn on logins (see [Logins](#logins))
 - `LMON_USERS_FILE=/var/lib/lmon/users.json`
+- `LMON_STATE_S3_URL=https://<account>.r2.cloudflarestorage.com/<bucket>/lmon/` — keep config and users in S3 or R2 (see [State in S3/R2](#state-in-s3r2))
 
 ### Logins
 
@@ -285,6 +286,56 @@ page.
 
 lmon trusts `X-Auth-Request-Email`, so only the proxy may reach it. On
 Kubernetes, use a NetworkPolicy that allows ingress only from the proxy.
+
+### State in S3/R2
+
+By default lmon keeps its config in `config.yaml` and its users in
+`LMON_USERS_FILE`. On Kubernetes the config file is often a read-only
+ConfigMap, so changes made in the UI are lost at the next restart. To keep the
+config and the users in an S3-compatible store (for example Cloudflare R2), set:
+
+| Variable | Meaning |
+|---|---|
+| `LMON_STATE_S3_URL` | Path-style prefix: `https://<host>/<bucket>/<prefix>/`. lmon stores `<prefix>config.yaml` and `<prefix>users.json`. A missing trailing `/` is added. |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Credentials. Required when `LMON_STATE_S3_URL` is set. |
+| `AWS_REGION` | Signing region. Default `auto`, which R2 expects. |
+| `LMON_STATE_REFRESH` | How often to check for changes made by other instances, as a Go duration. Default `30s`. |
+
+- At the first start the config object does not exist. lmon creates it from
+  the local config file. The users object is created from `LMON_USERS_FILE`
+  if that file exists and is valid, or as an empty list if there is no file. An instance without
+  a local config file runs on defaults and does not create the object; its
+  first saved change does. Later starts ignore the local config file.
+- Every instance that shares a prefix runs the same config: the same role and
+  the same monitors, for example replicas of one aggregator. Node agents, or
+  lmon on different hosts, need their own prefix (or no store). Values from
+  `LMON_*` environment variables, other than the webhook and database URLs,
+  are written to the shared object like any other setting.
+- Each instance applies the others' changes within `LMON_STATE_REFRESH`. Only
+  monitors whose config changed are rebuilt; removed monitors are removed.
+  Web, Kubernetes, aggregator and database settings keep the values the
+  instance started with; lmon logs that a restart is needed when they change.
+- Writes are conditional on the object's ETag. If another instance saved
+  first, lmon reloads, applies the change again and saves once more. If that
+  also fails, the API returns 409. A change that can't be applied or saved is
+  undone. If the stored config can't be read or applied, a refresh logs it and
+  tries again; the next change in the UI replaces it with that instance's
+  config.
+- If the config object is deleted while lmon runs, lmon keeps its running
+  config and the next change recreates the object.
+- If the store can't be reached at start, lmon runs on the local config file
+  and only `LMON_ADMIN_EMAIL` can sign in. Changes return 503 until a refresh
+  reads the store.
+- If the store holds a config lmon can't read or apply at start, lmon runs on
+  the local config file. A refresh keeps trying the stored config, and the
+  next change in the UI replaces it.
+- A webhook or database URL that comes from `LMON_WEBHOOK_URL` or
+  `LMON_DATABASE_URL` is not written to the store.
+- `webhook.url` and `database.url` from the local config file are not copied
+  into the store when it is seeded, and later saves leave them out too. The
+  instance that has them in its file keeps using them; other instances need
+  them from their own file, the environment, or the UI (a URL set in the UI is
+  stored).
 
 ---
 
@@ -470,6 +521,7 @@ lmon/
     mapper/                  # Maps config to monitor instances
   aggregator/                # Node discovery and metrics scraping
   auth/                      # Optional logins: users file and route middleware
+  objstore/                  # S3/R2 client (SigV4, conditional PUT) for config and users
   db/                        # Database layer (PostgreSQL, buffered writer, retention)
   web/                       # HTTP server, templates, API handlers
   webhook/                   # Webhook notification system

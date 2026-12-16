@@ -21,6 +21,7 @@ import (
 	"lmon/common"
 	"lmon/config"
 	"lmon/k8s"
+	"lmon/objstore/objstoretest"
 	"lmon/web"
 )
 
@@ -172,14 +173,14 @@ func TestSetupAuth(t *testing.T) {
 	t.Run("off without admin", func(t *testing.T) {
 		t.Setenv("LMON_ADMIN_EMAIL", "")
 		s, _ := web.StartTestServer(ctx, t, "")
-		require.NoError(t, setupAuth(s))
+		require.NoError(t, setupAuthState(ctx, s, nil))
 	})
 
 	t.Run("on with admin", func(t *testing.T) {
 		t.Setenv("LMON_ADMIN_EMAIL", "admin@example.com")
 		t.Setenv("LMON_USERS_FILE", filepath.Join(t.TempDir(), "users.json"))
 		s, _ := web.StartTestServer(ctx, t, "")
-		require.NoError(t, setupAuth(s))
+		require.NoError(t, setupAuthState(ctx, s, nil))
 		s.Start(ctx)
 		res, _ := web.GetTestRequest(ctx, t, s, "/healthz")
 		assert.Equal(t, http.StatusOK, res.StatusCode)
@@ -193,6 +194,109 @@ func TestSetupAuth(t *testing.T) {
 		t.Setenv("LMON_ADMIN_EMAIL", "admin@example.com")
 		t.Setenv("LMON_USERS_FILE", path)
 		s, _ := web.StartTestServer(ctx, t, "")
-		assert.Error(t, setupAuth(s))
+		assert.Error(t, setupAuthState(ctx, s, nil))
 	})
+}
+
+func TestStateFromEnv(t *testing.T) {
+	t.Setenv("LMON_STATE_S3_URL", "")
+	st, err := stateFromEnv()
+	require.NoError(t, err)
+	assert.Nil(t, st)
+
+	t.Setenv("LMON_STATE_S3_URL", "https://h/bk/lmon")
+	t.Setenv("AWS_ACCESS_KEY_ID", "ak")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "sk")
+	t.Setenv("LMON_STATE_REFRESH", "")
+	st, err = stateFromEnv()
+	require.NoError(t, err)
+	assert.Equal(t, 30*time.Second, st.refresh)
+	assert.Equal(t, "lmon/", st.client.Prefix)
+
+	t.Setenv("LMON_STATE_REFRESH", "5s")
+	st, err = stateFromEnv()
+	require.NoError(t, err)
+	assert.Equal(t, 5*time.Second, st.refresh)
+
+	for _, bad := range []string{"soon", "0s", "-1s"} {
+		t.Setenv("LMON_STATE_REFRESH", bad)
+		_, err = stateFromEnv()
+		assert.Error(t, err, bad)
+	}
+
+	t.Setenv("LMON_STATE_REFRESH", "")
+	t.Setenv("AWS_ACCESS_KEY_ID", "")
+	_, err = stateFromEnv()
+	assert.Error(t, err)
+}
+
+func TestSetupAuthState(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	st := &stateStore{client: fake.Client(), refresh: time.Hour}
+
+	t.Setenv("LMON_ADMIN_EMAIL", "")
+	s, _ := web.StartTestServer(ctx, t, "")
+	require.NoError(t, setupAuthState(ctx, s, st))
+	_, ok := fake.Object("users.json")
+	assert.False(t, ok, "logins off: no users object")
+
+	t.Setenv("LMON_ADMIN_EMAIL", "admin@example.com")
+	s, _ = web.StartTestServer(ctx, t, "")
+	require.NoError(t, setupAuthState(ctx, s, st))
+	_, ok = fake.Object("users.json")
+	assert.True(t, ok, "users object created in the store")
+
+	// An unreachable store still starts, with only the env admin.
+	fake.Fail(http.StatusServiceUnavailable)
+	s, _ = web.StartTestServer(ctx, t, "")
+	require.NoError(t, setupAuthState(ctx, s, st))
+
+	t.Setenv("LMON_ADMIN_EMAIL", "not-an-email")
+	s, _ = web.StartTestServer(ctx, t, "")
+	assert.Error(t, setupAuthState(ctx, s, st))
+}
+
+func Test_Main_WithStateStore(t *testing.T) {
+	fake := objstoretest.New(t)
+	t.Setenv("LMON_STATE_S3_URL", fake.URL+"/"+objstoretest.Bucket+"/"+objstoretest.Prefix)
+	t.Setenv("AWS_ACCESS_KEY_ID", objstoretest.AccessKey)
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+	t.Setenv("LMON_STATE_REFRESH", "20ms")
+	t.Setenv("LMON_WEB_PORT", "0")
+	cfgFile := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(cfgFile, []byte("monitoring:\n  interval: 60\n"), 0o600))
+	t.Setenv("LMON_CONFIG_FILE", cfgFile)
+	logWriter = &common.AtomicWriter{}
+
+	go main()
+
+	assert.Eventually(t, func() bool {
+		_, ok := fake.Object("config.yaml")
+		return ok && strings.Contains(logWriter.String(), "Starting webserver")
+	}, 2*time.Second, 10*time.Millisecond, "config seeded and server started")
+
+	_ = syscall.Kill(syscall.Getpid(), syscall.SIGINT)
+
+	assert.Eventually(t, func() bool {
+		return strings.Contains(logWriter.String(), "Shutdown complete")
+	}, 2*time.Second, 10*time.Millisecond)
+	assert.Contains(t, logWriter.String(), "State store: s3://bucket/lmon/ (refresh every 20ms)")
+}
+
+func TestSetupAuthStateSeedsUsersFromFile(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	st := &stateStore{client: fake.Client(), refresh: time.Hour}
+	path := filepath.Join(t.TempDir(), "users.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"users":[{"email":"ops@example.com","role":"view"}]}`), 0o600))
+	t.Setenv("LMON_ADMIN_EMAIL", "admin@example.com")
+	t.Setenv("LMON_USERS_FILE", path)
+	s, _ := web.StartTestServer(ctx, t, "")
+	require.NoError(t, setupAuthState(ctx, s, st))
+	stored, ok := fake.Object("users.json")
+	require.True(t, ok)
+	assert.Contains(t, string(stored), "ops@example.com")
 }
