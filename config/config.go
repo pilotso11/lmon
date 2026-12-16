@@ -1,15 +1,23 @@
 package config
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/robfig/cron/v3"
 	"github.com/spf13/viper"
+
+	"lmon/objstore"
 )
 
 // Mode represents the operating mode of the lmon instance.
@@ -40,6 +48,22 @@ type Config struct {
 	Kubernetes KubernetesConfig
 	Aggregator AggregatorConfig
 	Database   DatabaseConfig
+}
+
+// Clone returns a copy that shares no maps or slices with c.
+func (c *Config) Clone() *Config {
+	out := *c
+	m := &out.Monitoring
+	m.Disk = maps.Clone(c.Monitoring.Disk)
+	m.Healthcheck = maps.Clone(c.Monitoring.Healthcheck)
+	m.Ping = maps.Clone(c.Monitoring.Ping)
+	m.Docker = maps.Clone(c.Monitoring.Docker)
+	m.K8sEvents = maps.Clone(c.Monitoring.K8sEvents)
+	m.K8sNodes = maps.Clone(c.Monitoring.K8sNodes)
+	m.K8sService = maps.Clone(c.Monitoring.K8sService)
+	m.K8sCNPG = maps.Clone(c.Monitoring.K8sCNPG)
+	m.AllowedRestartContainers = slices.Clone(c.Monitoring.AllowedRestartContainers)
+	return &out
 }
 
 func SanitiseName(name string) (string, bool) {
@@ -234,7 +258,39 @@ type Loader struct {
 	paths   []string
 	name    string
 	cfgType string
+
+	// store keeps the config in an object store; nil means the config file
+	// is the only copy.
+	store objstore.Backend
+	// omit lists secret keys the Save in progress leaves out of the store.
+	omit []string
+
+	mu      sync.Mutex // guards the fields below, read by the refresh loop
+	version string
+	stored  []byte // the object as last loaded or saved; Save keeps its URLs
+	loaded  bool
+	// seed is the local config, without secrets, that this node loaded
+	// because the store had none. Seed writes it once the caller has applied
+	// it, so a config this node can't run never reaches the store.
+	seed []byte
+	// unusable means the store holds a config this node could not use, so it
+	// runs on the local file. version is that config's ETag: changes may
+	// replace it, and Changed reports a change only when the ETag moves.
+	unusable bool
 }
+
+var (
+	ErrConflict  = objstore.ErrConflict
+	ErrNotLoaded = objstore.ErrNotLoaded
+	// ErrStoredMissing means the stored config was deleted while lmon ran.
+	// There is nothing to apply: keep the running config. The next Save
+	// creates the object again.
+	ErrStoredMissing = errors.New("the stored config is missing")
+)
+
+// SetStore keeps the config in an object store. The local config file only
+// seeds the store when the object does not exist yet.
+func (l *Loader) SetStore(b objstore.Backend) { l.store = b }
 
 // NewLoader creates a new Loader instance.
 // If cfgFilename is empty, it defaults to "config.yaml".
@@ -337,10 +393,61 @@ func bindEnvKeys(v *viper.Viper, section string, fields any) {
 	}
 }
 
-// Load loads the configuration from file and environment variables
+// Load loads the configuration from file (or the store) and environment
+// variables. If the store can't be read, Load uses the local file and Ready
+// reports ErrNotLoaded until Reload succeeds.
 func (l *Loader) Load() (*Config, error) {
-	config := Config{}
+	if l.store != nil {
+		cfg, err := l.Reload(context.Background())
+		if err == nil {
+			return cfg, nil
+		}
+		var bad *BadStoredError
+		if errors.As(err, &bad) {
+			return l.useLocalFile(bad.Version, err)
+		}
+		log.Printf("config: state store unavailable, using the local config file; changes are refused until it loads: %v", err)
+		l.setState(nil, "", false)
+	}
+	return l.readLocal()
+}
 
+// UsesStore reports whether the config is kept in an object store.
+func (l *Loader) UsesStore() bool { return l.store != nil }
+
+// UseLocalFile switches to the local config file because the stored config,
+// which this loader read, could not be applied. As when it can't be read,
+// the next Save replaces it, and a refresh tries the store again once its
+// version changes.
+func (l *Loader) UseLocalFile(reason error) (*Config, error) {
+	if l.store == nil {
+		return nil, errors.New("config: no state store")
+	}
+	if l.Ready() != nil {
+		// Load already fell back because the store was unreachable: nothing
+		// was read, so nothing can be marked unusable.
+		return nil, errors.New("config: the stored config was never read")
+	}
+	return l.useLocalFile(l.Version(), reason)
+}
+
+func (l *Loader) useLocalFile(version string, reason error) (*Config, error) {
+	log.Printf("config: the stored config can't be used (%v); using the local config file; the next change replaces the stored config", reason)
+	l.v = viper.New()
+	cfg, err := l.readLocal()
+	if err != nil {
+		return nil, err
+	}
+	// Nothing usable is stored, so Save has no stored URLs to keep. The local
+	// file's must not stand in for them: they would be written to the store.
+	l.mu.Lock()
+	l.stored, l.version, l.loaded, l.unusable, l.seed = []byte{}, version, true, true, nil
+	l.mu.Unlock()
+	return cfg, nil
+}
+
+// readLocal reads the local config file into l.v and decodes it.
+func (l *Loader) readLocal() (*Config, error) {
 	l.init()
 
 	// Try to read config file
@@ -351,6 +458,339 @@ func (l *Loader) Load() (*Config, error) {
 			return nil, fmt.Errorf("error reading config file: %w", err)
 		}
 	}
+	return l.decode()
+}
+
+// Reload reads the config from the store. Unlike Load it never falls back to
+// the local file: on error the loader is left as it was. Without a store it
+// is Load.
+func (l *Loader) Reload(ctx context.Context) (*Config, error) {
+	if l.store == nil {
+		return l.Load()
+	}
+	data, version, seeding, err := l.fetch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	old := l.v
+	l.v = viper.New()
+	l.init()
+	if err := l.v.ReadConfig(bytes.NewReader(data)); err != nil {
+		l.v = old
+		return nil, &BadStoredError{Version: version, Err: fmt.Errorf("error reading stored config: %w", err)}
+	}
+	cfg, err := l.decode()
+	if err != nil {
+		l.v = old
+		return nil, &BadStoredError{Version: version, Err: err}
+	}
+	l.useLocalSecrets(cfg)
+	l.setState(data, version, true)
+	if seeding {
+		l.mu.Lock()
+		l.seed = data
+		l.mu.Unlock()
+	}
+	return cfg, nil
+}
+
+// Seed writes the seed from Load to the store, now that the caller runs on
+// it. If another instance seeded first, Seed returns that config for the
+// caller to apply. With nothing to seed it returns nil, nil.
+func (l *Loader) Seed(ctx context.Context) (*Config, error) {
+	l.mu.Lock()
+	seed := l.seed
+	l.mu.Unlock()
+	if seed == nil {
+		return nil, nil
+	}
+	version, err := l.store.Save(ctx, seed, "")
+	if errors.Is(err, objstore.ErrConflict) {
+		l.mu.Lock()
+		l.seed = nil
+		l.mu.Unlock()
+		return l.Reload(ctx)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("seed the state store: %w", err)
+	}
+	l.setState(seed, version, true)
+	log.Printf("config: seeded the state store from the local config file")
+	return nil, nil
+}
+
+// defaultWebhookURL is used when no webhook URL is configured.
+const defaultWebhookURL = "http://localhost:8080/testhook"
+
+// secretKeys may hold credentials. Values for them from the environment or
+// the local config file stay on this node: they are not seeded or saved to
+// the store.
+var secretKeys = []struct{ key, env string }{
+	{"webhook.url", "LMON_WEBHOOK_URL"},
+	{"database.url", "LMON_DATABASE_URL"},
+}
+
+// stripSecrets returns a seed without the secret keys.
+func (l *Loader) stripSecrets(seed []byte) ([]byte, error) {
+	if len(bytes.TrimSpace(seed)) == 0 {
+		return seed, nil
+	}
+	v := viper.New()
+	v.SetConfigType(l.cfgType)
+	if err := v.ReadConfig(bytes.NewReader(seed)); err != nil {
+		return nil, fmt.Errorf("error reading config file: %w", err)
+	}
+	keys := make([]string, len(secretKeys))
+	for i, sk := range secretKeys {
+		keys[i] = sk.key
+	}
+	return l.renderWithout(v, keys)
+}
+
+// renderWithout renders v's settings without keys. Removing them from the
+// settings is the only way to leave a key out: viper also writes defaults.
+func (l *Loader) renderWithout(v *viper.Viper, keys []string) ([]byte, error) {
+	settings := v.AllSettings()
+	for _, key := range keys {
+		section, field, _ := strings.Cut(key, ".")
+		if m, ok := settings[section].(map[string]any); ok {
+			delete(m, field)
+		}
+	}
+	out := viper.New()
+	out.SetConfigType(l.cfgType)
+	if err := out.MergeConfigMap(settings); err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	if err := out.WriteConfigTo(&buf); err != nil {
+		return nil, fmt.Errorf("error writing config: %w", err)
+	}
+	return buf.Bytes(), nil
+}
+
+// useLocalSecrets gives secret keys this node's own value when the stored
+// config has none, so the URLs that were not seeded keep working. The
+// environment already overrides through viper.
+func (l *Loader) useLocalSecrets(cfg *Config) {
+	for _, sk := range secretKeys {
+		if os.Getenv(sk.env) != "" || l.v.GetString(sk.key) != "" && l.v.InConfig(sk.key) {
+			continue
+		}
+		local := l.localValue(sk.key)
+		if local == "" {
+			continue
+		}
+		switch sk.key {
+		case "webhook.url":
+			cfg.Webhook.URL = local
+		case "database.url":
+			cfg.Database.URL = local
+		}
+	}
+}
+
+// localValue returns key from the local config file, or "" if it has none or
+// can't be read.
+func (l *Loader) localValue(key string) string {
+	v := l.fileViper()
+	if v.ReadInConfig() != nil {
+		return ""
+	}
+	return v.GetString(key)
+}
+
+// storedSecret decides what the store gets for a secret key. A value this
+// node has from the environment or its local file is never written: the
+// store keeps its own value (stored) instead. Any other running value was
+// set in the UI and is written. "" means leave the key out.
+func (l *Loader) storedSecret(key, running, stored string) string {
+	local := ""
+	for _, sk := range secretKeys {
+		if sk.key == key {
+			local = os.Getenv(sk.env)
+		}
+	}
+	if local == "" {
+		local = l.localValue(key)
+	}
+	if local != "" && running == local {
+		return stored
+	}
+	if key == "webhook.url" && running == defaultWebhookURL {
+		return stored // a default nobody set would override other nodes' URLs
+	}
+	return running
+}
+
+// fetch gets the stored config. When the object is missing at the first
+// load it returns the local config file without secrets and seeding true:
+// Seed writes it once the caller has applied it. With no local file there is
+// nothing worth sharing, so fetch returns an empty config and version "":
+// the first Save creates the object. A missing object after a load is
+// ErrStoredMissing.
+func (l *Loader) fetch(ctx context.Context) (data []byte, version string, seeding bool, err error) {
+	data, version, err = l.store.Load(ctx)
+	if !errors.Is(err, objstore.ErrNotFound) {
+		return data, version, false, err
+	}
+	l.mu.Lock()
+	loaded := l.loaded
+	if loaded {
+		// Deleted while running: the local file is older than what this
+		// node runs on, and the last stored copy may be nothing at all (after
+		// a fallback), so apply neither. The next Save creates the object.
+		l.version, l.unusable = "", false
+	}
+	l.mu.Unlock()
+	if loaded {
+		log.Printf("config: the stored config is missing; keeping the running config, the next change recreates it")
+		return nil, "", false, ErrStoredMissing
+	}
+	seed, err := l.localFile()
+	if err != nil {
+		return nil, "", false, err
+	}
+	if seed == nil {
+		return []byte{}, "", false, nil
+	}
+	if seed, err = l.stripSecrets(seed); err != nil {
+		return nil, "", false, err
+	}
+	return seed, "", true, nil
+}
+
+// localFile returns the local config file, or nil when there is none. A file
+// viper can't parse is an error, so it never seeds the store.
+func (l *Loader) localFile() ([]byte, error) {
+	v := l.fileViper()
+	if err := v.ReadInConfig(); err != nil {
+		var notFound viper.ConfigFileNotFoundError
+		if errors.As(err, &notFound) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("error reading config file: %w", err)
+	}
+	data, err := os.ReadFile(v.ConfigFileUsed())
+	if data == nil && err == nil {
+		data = []byte{} // an empty file still seeds
+	}
+	return data, err
+}
+
+// fileViper is a viper for the local config file only: no env, no defaults.
+func (l *Loader) fileViper() *viper.Viper {
+	v := viper.New()
+	v.SetConfigType(l.cfgType)
+	v.SetConfigName(l.name)
+	for _, path := range l.paths {
+		v.AddConfigPath(path)
+	}
+	return v
+}
+
+// Changed reports whether the stored config differs from the one loaded.
+// Without a store it is always false.
+func (l *Loader) Changed(ctx context.Context) (bool, error) {
+	if l.store == nil {
+		return false, nil
+	}
+	_, version, err := l.store.Load(ctx)
+	missing := errors.Is(err, objstore.ErrNotFound)
+	if err != nil && !missing {
+		return false, err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if missing {
+		// Still missing after a load that found nothing is not a change.
+		return !l.loaded || l.version != "", nil
+	}
+	return !l.loaded || version != l.version, nil
+}
+
+// Ready returns ErrNotLoaded while the store has not been read, so a change
+// can be refused before it is applied.
+func (l *Loader) Ready() error {
+	if l.store == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.loaded {
+		return ErrNotLoaded
+	}
+	return nil
+}
+
+// BadStoredError means the stored config was read but can't be used.
+// Version is its ETag, so a caller can replace it with UseVersion and Save.
+type BadStoredError struct {
+	Version string
+	Err     error
+}
+
+func (e *BadStoredError) Error() string { return e.Err.Error() }
+func (e *BadStoredError) Unwrap() error { return e.Err }
+
+// Version returns the version of the stored config the loader last read or wrote.
+func (l *Loader) Version() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.version
+}
+
+// Unusable reports whether the loader runs on the local file because the
+// stored config could not be used.
+func (l *Loader) Unusable() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.unusable
+}
+
+// UseVersion makes the next Save replace the stored config at version, which
+// came from a BadStoredError.
+func (l *Loader) UseVersion(version string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.version = version
+}
+
+// State is what a loader knows about the stored config.
+type State struct {
+	data     []byte
+	version  string
+	loaded   bool
+	unusable bool
+	seed     []byte
+}
+
+// Snapshot returns the loader's state, for Restore.
+func (l *Loader) Snapshot() State {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return State{data: l.stored, version: l.version, loaded: l.loaded, unusable: l.unusable, seed: l.seed}
+}
+
+// Restore puts back a state from Snapshot. A caller that reloaded a config it
+// could not apply uses it, so Changed reports the change again next time.
+func (l *Loader) Restore(st State) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.stored, l.version, l.loaded, l.unusable, l.seed = st.data, st.version, st.loaded, st.unusable, st.seed
+}
+
+// setState records a config read from or written to the store, or (with
+// loaded false) that the store could not be read.
+func (l *Loader) setState(data []byte, version string, loaded bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.stored, l.version, l.loaded, l.unusable, l.seed = data, version, loaded, false, nil
+}
+
+// decode unmarshals l.v and applies the defaults that are not viper defaults.
+func (l *Loader) decode() (*Config, error) {
+	config := Config{}
 
 	// Unmarshal config
 	if err := l.v.Unmarshal(&config); err != nil {
@@ -448,11 +888,15 @@ func (l *Loader) setDefaults() {
 	l.v.SetDefault("monitoring.system.title", "LMON Dashboard")
 
 	l.v.SetDefault("webhook.enabled", true)
-	l.v.SetDefault("webhook.url", "http://localhost:8080/testhook")
+	l.v.SetDefault("webhook.url", defaultWebhookURL)
 }
 
 // Save saves the configuration to a file
 func (l *Loader) Save(config *Config) error {
+	if err := l.Ready(); err != nil {
+		return err
+	}
+	l.omit = nil
 	// Write from a fresh viper without env bindings: viper writes bound env
 	// values into the file, and LMON_DATABASE_URL and LMON_WEBHOOK_URL hold secrets.
 	fileWebhookURL, err := l.fileValue("webhook.url")
@@ -501,6 +945,10 @@ func (l *Loader) Save(config *Config) error {
 
 	l.saveClusterSettings(config, fileDatabaseURL)
 
+	if l.store != nil {
+		return l.saveToStore()
+	}
+
 	// overwrite the config file or create it if it doesn't exist
 	err = l.v.WriteConfig()
 	var configFileNotFoundError viper.ConfigFileNotFoundError
@@ -511,6 +959,23 @@ func (l *Loader) Save(config *Config) error {
 	if err != nil {
 		return fmt.Errorf("error saving config: %w", err)
 	}
+	return nil
+}
+
+// saveToStore writes l.v to the store if no one changed it since it was loaded.
+func (l *Loader) saveToStore() error {
+	data, err := l.renderWithout(l.v, l.omit)
+	if err != nil {
+		return fmt.Errorf("error saving config: %w", err)
+	}
+	l.mu.Lock()
+	version := l.version
+	l.mu.Unlock()
+	newVersion, err := l.store.Save(context.Background(), data, version)
+	if err != nil {
+		return fmt.Errorf("error saving config: %w", err)
+	}
+	l.setState(data, newVersion, true)
 	return nil
 }
 
@@ -606,7 +1071,13 @@ func (l *Loader) saveClusterSettings(config *Config, fileDatabaseURL string) {
 	// Save Database config if URL is set
 	if config.Database.URL != "" {
 		// A URL from the environment can hold a password, so keep it out of the file.
-		if os.Getenv("LMON_DATABASE_URL") == "" {
+		if l.store != nil {
+			if url := l.storedSecret("database.url", config.Database.URL, fileDatabaseURL); url != "" {
+				l.v.Set("database.url", url)
+			} else {
+				l.omit = append(l.omit, "database.url")
+			}
+		} else if os.Getenv("LMON_DATABASE_URL") == "" {
 			l.v.Set("database.url", config.Database.URL)
 		} else if fileDatabaseURL != "" {
 			l.v.Set("database.url", fileDatabaseURL)
@@ -622,16 +1093,22 @@ func (l *Loader) saveClusterSettings(config *Config, fileDatabaseURL string) {
 	l.saveK8sMonitors(config)
 }
 
-// fileValue returns key as stored in the config file, ignoring env and
-// defaults. A missing file gives "". Any other read error is returned so Save
-// does not overwrite a file it could not read.
+// fileValue returns key as stored in the config file (or the stored object),
+// ignoring env and defaults. A missing file gives "". Any other read error is
+// returned so Save does not overwrite a file it could not read.
 func (l *Loader) fileValue(key string) (string, error) {
-	v := viper.New()
-	v.SetConfigType(l.cfgType)
-	v.SetConfigName(l.name)
-	for _, path := range l.paths {
-		v.AddConfigPath(path)
+	if l.store != nil {
+		l.mu.Lock()
+		data := l.stored
+		l.mu.Unlock()
+		v := viper.New()
+		v.SetConfigType(l.cfgType)
+		if err := v.ReadConfig(bytes.NewReader(data)); err != nil {
+			return "", fmt.Errorf("read config before save: %w", err)
+		}
+		return v.GetString(key), nil
 	}
+	v := l.fileViper()
 	if err := v.ReadInConfig(); err != nil {
 		var notFound viper.ConfigFileNotFoundError
 		if errors.As(err, &notFound) {
@@ -643,9 +1120,18 @@ func (l *Loader) fileValue(key string) (string, error) {
 }
 
 // saveWebhook writes the webhook section. A URL from LMON_WEBHOOK_URL is a
-// credential, so the file keeps its own URL instead.
+// credential, so the file keeps its own URL instead. With a store, see
+// storedSecret.
 func (l *Loader) saveWebhook(wh WebhookConfig, fileURL string) {
 	l.v.Set("webhook.enabled", wh.Enabled)
+	if l.store != nil {
+		if url := l.storedSecret("webhook.url", wh.URL, fileURL); url != "" {
+			l.v.Set("webhook.url", url)
+		} else {
+			l.omit = append(l.omit, "webhook.url")
+		}
+		return
+	}
 	// A webhook URL is a credential, so one from the environment stays out of the file.
 	// Keep the file's own URL so the env value doesn't replace it with the default.
 	if os.Getenv("LMON_WEBHOOK_URL") == "" {
