@@ -1619,6 +1619,9 @@ func (s *Server) refreshState(ctx context.Context) {
 	}
 	s.changeMu.Lock()
 	defer s.changeMu.Unlock()
+	// A seed whose write failed stays pending; keep trying until it is
+	// written or another instance's object appears.
+	s.seed(ctx)
 	changed, err := s.loader.Changed(ctx)
 	if err != nil {
 		log.Printf("refresh config: %v", err)

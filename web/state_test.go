@@ -1027,3 +1027,38 @@ func TestSeedLosesRaceToAnotherInstance(t *testing.T) {
 		})
 	}
 }
+
+// startStateServerWith is startStateServer with local config content and a
+// hook that runs after Load, before the server is built.
+func startStateServerWith(ctx context.Context, t *testing.T, fake *objstoretest.Server, local string, afterLoad func()) (*Server, error) {
+	t.Helper()
+	t.Setenv("LMON_WEB_PORT", "0")
+	t.Setenv("LMON_WEB_HOST", "127.0.0.1")
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(local), 0o600))
+	l := config.NewLoader("config.yaml", []string{dir})
+	l.SetStore(fake.Client().Object("config.yaml"))
+	cfg, err := l.Load()
+	require.NoError(t, err)
+	if afterLoad != nil {
+		afterLoad()
+	}
+	mon := monitors.NewService(ctx, time.Hour, time.Second, nil)
+	return NewServerWithContext(ctx, cfg, l, mon, mapper.NewMapper(NewMockImplementations(&MockWebhookHandler{})))
+}
+
+func TestFailedSeedIsRetriedByRefresh(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	fake.FailPutsAfter(0, http.StatusInternalServerError) // the seed PUT fails
+	s, err := startStateServerWith(ctx, t, fake, stateSeed, nil)
+	require.NoError(t, err)
+	_, ok := fake.Object("config.yaml")
+	require.False(t, ok)
+
+	fake.FailPutsAfter(0, 0)
+	s.refreshState(ctx)
+	assert.Contains(t, string(mustStored(t, fake)), "path: /", "a refresh writes the pending seed")
+	assert.NotNil(t, s.monitor.Get("disk_root"))
+}
