@@ -87,9 +87,11 @@ func TestObjectStore_UnreachableAtStartThenRecovers(t *testing.T) {
 	assert.ErrorIs(t, s.Create("b@example.com", RoleView), ErrNotLoaded)
 	assert.ErrorIs(t, s.Delete("a@example.com"), ErrNotLoaded)
 	assert.Error(t, s.Refresh(t.Context()))
+	assert.Error(t, s.LoadError())
 
 	fake.Fail(0)
 	require.NoError(t, s.Refresh(t.Context()))
+	assert.NoError(t, s.LoadError())
 	_, ok = s.Lookup("a@example.com")
 	assert.True(t, ok)
 	require.NoError(t, s.Create("b@example.com", RoleView))
@@ -109,6 +111,7 @@ func TestObjectStore_RefreshKeepsUsersOnError(t *testing.T) {
 	require.NoError(t, s.Create("a@example.com", RoleView))
 	fake.SetObject("users.json", []byte(`{"users":[{"email":"bad","role":"view"}]}`))
 	assert.ErrorIs(t, s.Refresh(t.Context()), ErrInvalidEmail)
+	assert.NoError(t, s.LoadError(), "still loaded: the users in memory stay")
 	_, ok := s.Lookup("a@example.com")
 	assert.True(t, ok)
 }
@@ -193,6 +196,7 @@ func TestObjectStore_InvalidSeedFileIsNotSeeded(t *testing.T) {
 	assert.ErrorIs(t, s.Create("b@example.com", RoleView), ErrNotLoaded)
 	_, ok := fake.Object("users.json")
 	assert.False(t, ok, "nothing seeded from an invalid file")
+	assert.ErrorContains(t, s.LoadError(), path, "the error names the file to fix")
 
 	require.NoError(t, os.WriteFile(path, []byte(`{"users":[{"email":"c@example.com","role":"view"}]}`), 0o600))
 	require.NoError(t, s.Refresh(t.Context()), "a refresh seeds once the file is fixed")

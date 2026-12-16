@@ -42,9 +42,12 @@ func (s *Server) serveWithAuth(w http.ResponseWriter, r *http.Request) {
 func (s *Server) pageAuthData(r *http.Request) map[string]any {
 	store := s.authStore()
 	if store == nil {
-		return map[string]any{"AuthEnabled": false, "User": (*auth.User)(nil), "IsAdmin": true, "AdminEmail": ""}
+		return map[string]any{"AuthEnabled": false, "User": (*auth.User)(nil), "IsAdmin": true, "AdminEmail": "", "UsersError": ""}
 	}
-	data := map[string]any{"AuthEnabled": true, "User": (*auth.User)(nil), "IsAdmin": false, "AdminEmail": store.AdminEmail()}
+	data := map[string]any{"AuthEnabled": true, "User": (*auth.User)(nil), "IsAdmin": false, "AdminEmail": store.AdminEmail(), "UsersError": ""}
+	if err := store.LoadError(); err != nil {
+		data["UsersError"] = err.Error()
+	}
 	if u, ok := auth.UserFromContext(r.Context()); ok {
 		data["User"] = &u
 		data["IsAdmin"] = u.Role == auth.RoleAdmin

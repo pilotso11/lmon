@@ -1195,3 +1195,25 @@ func TestUIWebhookURLEqualToLocalValueIsStored(t *testing.T) {
 	s.mu.Unlock()
 	assert.Contains(t, string(mustStored(t, fake)), "url: "+local)
 }
+
+func TestSettingsWarnsWhenUsersNotLoaded(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	s := startStateServer(ctx, t, fake)
+	fake.SetObject("users.json", []byte("{"))
+	store, err := auth.NewObjectStore(ctx, fake.Client().Object("users.json"), "users.json", testAdmin, "")
+	require.NoError(t, err, "a bad users object does not stop lmon")
+	s.SetAuth(store)
+
+	rec := do(t, s, http.MethodGet, "/config", testAdmin, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), `id="users-load-error"`)
+	assert.Contains(t, rec.Body.String(), "fieldset class=\"d-flex gap-2 w-100 border-0 p-0 m-0\" disabled")
+
+	fake.SetObject("users.json", []byte(`{"users":[]}`))
+	s.refreshState(ctx)
+	rec = do(t, s, http.MethodGet, "/config", testAdmin, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.NotContains(t, rec.Body.String(), `id="users-load-error"`)
+}
