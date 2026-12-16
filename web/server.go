@@ -1383,6 +1383,33 @@ func buildChanged[T any](s *Server, group string, next, running map[string]T, fo
 	return nil
 }
 
+// section returns a step that builds the changed monitors of one config
+// section with build, adding them to built with their maintenance window.
+func section[T any](s *Server, group string, next, running map[string]T, force bool, keep map[string]bool, built *[]builtMonitor,
+	build func(key string, c T) (monitors.Monitor, error), maintenance func(T) *config.MaintenanceConfig) func() error {
+	return func() error {
+		return buildChanged(s, group, next, running, force, keep, func(key string, c T) error {
+			m, err := build(key, c)
+			if err != nil {
+				return err
+			}
+			*built = append(*built, builtMonitor{m: m, mc: maintenance(c)})
+			return nil
+		})
+	}
+}
+
+// adapt turns a mapper constructor into a section build function.
+func adapt[T any, M monitors.Monitor](ctx context.Context, newMonitor func(context.Context, string, T) (M, error)) func(string, T) (monitors.Monitor, error) {
+	return func(key string, c T) (monitors.Monitor, error) {
+		m, err := newMonitor(ctx, key, c)
+		return m, err
+	}
+}
+
+// noMaintenance is the maintenance window of monitors that have none.
+func noMaintenance[T any](T) *config.MaintenanceConfig { return nil }
+
 // buildMonitors makes the monitors in cfg that differ from running without
 // touching the service, and returns the names of the running monitors that
 // can stay. On error it returns the monitors built so far, for the caller to
@@ -1393,9 +1420,6 @@ func (s *Server) buildMonitors(ctx context.Context, cfg config.MonitoringConfig,
 	}
 	keep := map[string]bool{}
 	var built []builtMonitor
-	add := func(m monitors.Monitor, mc *config.MaintenanceConfig) {
-		built = append(built, builtMonitor{m: m, mc: mc})
-	}
 	// Docker and healthcheck monitors are built with the allowed list.
 	allowedChanged := !slices.Equal(running.AllowedRestartContainers, cfg.AllowedRestartContainers)
 	systemItems := map[string]config.SystemItem{"cpu": cfg.System.CPU, "mem": cfg.System.Memory}
@@ -1404,97 +1428,54 @@ func (s *Server) buildMonitors(ctx context.Context, cfg config.MonitoringConfig,
 		runningSystem = map[string]config.SystemItem{"cpu": running.System.CPU, "mem": running.System.Memory}
 	}
 
-	err := buildChanged(s, system.Group, systemItems, runningSystem, false, keep, func(key string, c config.SystemItem) error {
-		var m monitors.Monitor
-		var err error
+	steps := []func() error{
+		section(s, system.Group, systemItems, runningSystem, false, keep, &built, s.buildSystem(ctx),
+			func(c config.SystemItem) *config.MaintenanceConfig { return config.MaintenancePtr(c.Maintenance) }),
+		section(s, disk.Group, cfg.Disk, running.Disk, false, keep, &built, adapt(ctx, s.mapper.NewDisk),
+			func(c config.DiskConfig) *config.MaintenanceConfig { return config.MaintenancePtr(c.Maintenance) }),
+		section(s, healthcheck.Group, cfg.Healthcheck, running.Healthcheck, allowedChanged, keep, &built, adapt(ctx, s.mapper.NewHealthcheck),
+			func(c config.HealthcheckConfig) *config.MaintenanceConfig {
+				return config.MaintenancePtr(c.Maintenance)
+			}),
+		section(s, ping.Group, cfg.Ping, running.Ping, false, keep, &built, s.buildPing(ctx),
+			func(c config.PingConfig) *config.MaintenanceConfig { return config.MaintenancePtr(c.Maintenance) }),
+		section(s, docker.Group, cfg.Docker, running.Docker, allowedChanged, keep, &built, adapt(ctx, s.mapper.NewDocker),
+			func(c config.DockerConfig) *config.MaintenanceConfig { return config.MaintenancePtr(c.Maintenance) }),
+	}
+	if s.config.Kubernetes.Enabled {
+		steps = append(steps,
+			section(s, k8sevents.Group, cfg.K8sEvents, running.K8sEvents, false, keep, &built, adapt(ctx, s.mapper.NewK8sEvents), noMaintenance[config.K8sEventsConfig]),
+			section(s, k8snodes.Group, cfg.K8sNodes, running.K8sNodes, false, keep, &built, adapt(ctx, s.mapper.NewK8sNodes), noMaintenance[config.K8sNodesConfig]),
+			section(s, k8sservice.Group, cfg.K8sService, running.K8sService, false, keep, &built, adapt(ctx, s.mapper.NewK8sService), noMaintenance[config.K8sServiceConfig]),
+			section(s, k8scnpg.Group, cfg.K8sCNPG, running.K8sCNPG, false, keep, &built, adapt(ctx, s.mapper.NewK8sCNPG), noMaintenance[config.K8sCNPGConfig]),
+		)
+	}
+	for _, step := range steps {
+		if err := step(); err != nil {
+			return built, keep, err
+		}
+	}
+	return built, keep, nil
+}
+
+// buildSystem builds the CPU ("cpu") or memory ("mem") monitor.
+func (s *Server) buildSystem(ctx context.Context) func(string, config.SystemItem) (monitors.Monitor, error) {
+	return func(key string, c config.SystemItem) (monitors.Monitor, error) {
 		if key == "cpu" {
-			m, err = s.mapper.NewCpu(ctx, c)
-		} else {
-			m, err = s.mapper.NewMem(ctx, c)
+			return s.mapper.NewCpu(ctx, c)
 		}
-		if err != nil {
-			return err
+		return s.mapper.NewMem(ctx, c)
+	}
+}
+
+// buildPing builds a ping monitor, which needs an amber threshold.
+func (s *Server) buildPing(ctx context.Context) func(string, config.PingConfig) (monitors.Monitor, error) {
+	return func(key string, c config.PingConfig) (monitors.Monitor, error) {
+		if c.AmberThreshold <= 0 {
+			return nil, fmt.Errorf("Ping monitor '%s' missing required amberThreshold", key)
 		}
-		add(m, config.MaintenancePtr(c.Maintenance))
-		return nil
-	})
-	if err == nil {
-		err = buildChanged(s, disk.Group, cfg.Disk, running.Disk, false, keep, func(key string, c config.DiskConfig) error {
-			m, err := s.mapper.NewDisk(ctx, key, c)
-			if err == nil {
-				add(m, config.MaintenancePtr(c.Maintenance))
-			}
-			return err
-		})
+		return s.mapper.NewPing(ctx, key, c)
 	}
-	if err == nil {
-		err = buildChanged(s, healthcheck.Group, cfg.Healthcheck, running.Healthcheck, allowedChanged, keep, func(key string, c config.HealthcheckConfig) error {
-			m, err := s.mapper.NewHealthcheck(ctx, key, c)
-			if err == nil {
-				add(m, config.MaintenancePtr(c.Maintenance))
-			}
-			return err
-		})
-	}
-	if err == nil {
-		err = buildChanged(s, ping.Group, cfg.Ping, running.Ping, false, keep, func(key string, c config.PingConfig) error {
-			if c.AmberThreshold <= 0 {
-				return fmt.Errorf("Ping monitor '%s' missing required amberThreshold", key)
-			}
-			m, err := s.mapper.NewPing(ctx, key, c)
-			if err == nil {
-				add(m, config.MaintenancePtr(c.Maintenance))
-			}
-			return err
-		})
-	}
-	if err == nil {
-		err = buildChanged(s, docker.Group, cfg.Docker, running.Docker, allowedChanged, keep, func(key string, c config.DockerConfig) error {
-			m, err := s.mapper.NewDocker(ctx, key, c)
-			if err == nil {
-				add(m, config.MaintenancePtr(c.Maintenance))
-			}
-			return err
-		})
-	}
-	if err != nil || !s.config.Kubernetes.Enabled {
-		return built, keep, err
-	}
-	err = buildChanged(s, k8sevents.Group, cfg.K8sEvents, running.K8sEvents, false, keep, func(key string, c config.K8sEventsConfig) error {
-		m, err := s.mapper.NewK8sEvents(ctx, key, c)
-		if err == nil {
-			add(m, nil)
-		}
-		return err
-	})
-	if err == nil {
-		err = buildChanged(s, k8snodes.Group, cfg.K8sNodes, running.K8sNodes, false, keep, func(key string, c config.K8sNodesConfig) error {
-			m, err := s.mapper.NewK8sNodes(ctx, key, c)
-			if err == nil {
-				add(m, nil)
-			}
-			return err
-		})
-	}
-	if err == nil {
-		err = buildChanged(s, k8sservice.Group, cfg.K8sService, running.K8sService, false, keep, func(key string, c config.K8sServiceConfig) error {
-			m, err := s.mapper.NewK8sService(ctx, key, c)
-			if err == nil {
-				add(m, nil)
-			}
-			return err
-		})
-	}
-	if err == nil {
-		err = buildChanged(s, k8scnpg.Group, cfg.K8sCNPG, running.K8sCNPG, false, keep, func(key string, c config.K8sCNPGConfig) error {
-			m, err := s.mapper.NewK8sCNPG(ctx, key, c)
-			if err == nil {
-				add(m, nil)
-			}
-			return err
-		})
-	}
-	return built, keep, err
 }
 
 // closeMonitor releases a monitor's resources, e.g. Docker client connections.

@@ -144,41 +144,59 @@ func (s *Store) reload(ctx context.Context) error {
 			return nil
 		}
 		if !missing && len(bytes.TrimSpace(data)) > 0 {
-			users, err := s.parse(data)
-			if err != nil {
-				return err
-			}
-			s.set(users, version)
-			return nil
+			return s.apply(data, version)
 		}
-		users := map[string]Role{}
-		if missing && !s.loaded && s.seedFile != "" {
-			if users, err = s.readSeed(); err != nil {
-				return err
-			}
-		}
-		if s.loaded {
-			// Deleted or emptied while running: write it back from memory
-			// rather than dropping every user. A deleted object is created
-			// again; an emptied one is replaced at its version.
-			log.Printf("users: %s is missing or empty; writing it back from the users in memory", s.name)
-			s.mu.RLock()
-			users = maps.Clone(s.users)
-			s.mu.RUnlock()
-			if missing {
-				version = ""
-			}
-		}
-		version, err = s.write(ctx, users, version)
+		err = s.writeInitial(ctx, missing, version)
 		if errors.Is(err, objstore.ErrConflict) && attempt == 0 {
 			continue // another instance wrote first; read what it wrote
 		}
-		if err != nil {
-			return err
-		}
-		s.set(users, version)
-		return nil
+		return err
 	}
+}
+
+// apply parses a users file and makes it the users in memory.
+func (s *Store) apply(data []byte, version string) error {
+	users, err := s.parse(data)
+	if err != nil {
+		return err
+	}
+	s.set(users, version)
+	return nil
+}
+
+// writeInitial writes a missing or empty users object (version is the empty
+// one's) and makes what it wrote the users in memory.
+func (s *Store) writeInitial(ctx context.Context, missing bool, version string) error {
+	users, err := s.initialUsers(missing)
+	if err != nil {
+		return err
+	}
+	if s.loaded && missing {
+		version = "" // a deleted object is created again
+	}
+	version, err = s.write(ctx, users, version)
+	if err != nil {
+		return err
+	}
+	s.set(users, version)
+	return nil
+}
+
+// initialUsers picks the users for a missing or empty users object. Once
+// loaded, it was deleted or emptied while running: write back the users in
+// memory rather than dropping them. At the first load a missing object is
+// seeded from the users file, if there is one; otherwise it has no users.
+func (s *Store) initialUsers(missing bool) (map[string]Role, error) {
+	if s.loaded {
+		log.Printf("users: %s is missing or empty; writing it back from the users in memory", s.name)
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		return maps.Clone(s.users), nil
+	}
+	if missing && s.seedFile != "" {
+		return s.readSeed()
+	}
+	return map[string]Role{}, nil
 }
 
 // readSeed reads the local users file that seeds a new users object. No file
