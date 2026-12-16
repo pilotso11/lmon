@@ -1,18 +1,22 @@
 package auth
 
 import (
+	"context"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"lmon/objstore"
 	"lmon/objstore/objstoretest"
 )
 
 func newObjectStore(t *testing.T, fake *objstoretest.Server) *Store {
 	t.Helper()
-	s, err := NewObjectStore(t.Context(), fake.Client().Object("users.json"), "users.json", admin)
+	s, err := NewObjectStore(t.Context(), fake.Client().Object("users.json"), "users.json", admin, "")
 	require.NoError(t, err)
 	return s
 }
@@ -122,7 +126,7 @@ func TestObjectStore_SeedRace(t *testing.T) {
 }
 
 func TestObjectStore_BadAdmin(t *testing.T) {
-	_, err := NewObjectStore(t.Context(), objstoretest.New(t).Client().Object("users.json"), "users.json", "nope")
+	_, err := NewObjectStore(t.Context(), objstoretest.New(t).Client().Object("users.json"), "users.json", "nope", "")
 	assert.ErrorIs(t, err, ErrInvalidEmail)
 }
 
@@ -145,4 +149,78 @@ func TestObjectStore_DeletedWhileRunningKeepsUsers(t *testing.T) {
 	want := []User{{Email: "a@example.com", Role: RoleView}, {Email: "b@example.com", Role: RoleAdmin}}
 	assert.Equal(t, want, s.List())
 	assert.Equal(t, want, newObjectStore(t, fake).List())
+}
+
+func newSeededStore(t *testing.T, b objstore.Backend, seedFile string) (*Store, error) {
+	t.Helper()
+	return NewObjectStore(t.Context(), b, "users.json", admin, seedFile)
+}
+
+func TestObjectStore_SeedsFromUsersFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"users":[{"email":"A@example.com","role":"admin"}]}`), 0o600))
+	fake := objstoretest.New(t)
+	s, err := newSeededStore(t, fake.Client().Object("users.json"), path)
+	require.NoError(t, err)
+	want := []User{{Email: "a@example.com", Role: RoleAdmin}}
+	assert.Equal(t, want, s.List())
+	stored, _ := fake.Object("users.json")
+	assert.Contains(t, string(stored), "a@example.com")
+
+	// Later starts use the object, not the file.
+	require.NoError(t, os.WriteFile(path, []byte(`{"users":[]}`), 0o600))
+	s, err = newSeededStore(t, fake.Client().Object("users.json"), path)
+	require.NoError(t, err)
+	assert.Equal(t, want, s.List())
+}
+
+func TestObjectStore_SeedFileMissingMeansEmpty(t *testing.T) {
+	fake := objstoretest.New(t)
+	s, err := newSeededStore(t, fake.Client().Object("users.json"), filepath.Join(t.TempDir(), "none.json"))
+	require.NoError(t, err)
+	assert.Empty(t, s.List())
+	_, ok := fake.Object("users.json")
+	assert.True(t, ok)
+	require.NoError(t, s.Create("b@example.com", RoleView), "loaded")
+}
+
+func TestObjectStore_InvalidSeedFileIsNotSeeded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"users":[{"email":"nope","role":"view"}]}`), 0o600))
+	fake := objstoretest.New(t)
+	s, err := newSeededStore(t, fake.Client().Object("users.json"), path)
+	require.NoError(t, err)
+	assert.ErrorIs(t, s.Create("b@example.com", RoleView), ErrNotLoaded)
+	_, ok := fake.Object("users.json")
+	assert.False(t, ok, "nothing seeded from an invalid file")
+
+	require.NoError(t, os.WriteFile(path, []byte(`{"users":[{"email":"c@example.com","role":"view"}]}`), 0o600))
+	require.NoError(t, s.Refresh(t.Context()), "a refresh seeds once the file is fixed")
+	_, ok = s.Lookup("c@example.com")
+	assert.True(t, ok)
+}
+
+// missingOnce reports the object missing on its first Load, as if another
+// instance seeds it between this one's GET and PUT.
+type missingOnce struct {
+	objstore.Backend
+	done bool
+}
+
+func (m *missingOnce) Load(ctx context.Context) ([]byte, string, error) {
+	if !m.done {
+		m.done = true
+		return nil, "", objstore.ErrNotFound
+	}
+	return m.Backend.Load(ctx)
+}
+
+func TestObjectStore_SeedConflictLoadsWinner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"users":[{"email":"mine@example.com","role":"view"}]}`), 0o600))
+	fake := objstoretest.New(t)
+	fake.SetObject("users.json", []byte(`{"users":[{"email":"winner@example.com","role":"admin"}]}`))
+	s, err := newSeededStore(t, &missingOnce{Backend: fake.Client().Object("users.json")}, path)
+	require.NoError(t, err)
+	assert.Equal(t, []User{{Email: "winner@example.com", Role: RoleAdmin}}, s.List())
 }

@@ -262,7 +262,8 @@ func startAggregator(ctx context.Context, cfg *config.Config, l *config.Loader, 
 const defaultUsersFile = "/var/lib/lmon/users.json"
 
 // setupAuthState turns on logins when LMON_ADMIN_EMAIL is set. Users live in
-// the state store when there is one, else in LMON_USERS_FILE. A users file
+// the state store when there is one (seeded from LMON_USERS_FILE the first
+// time), else in LMON_USERS_FILE. A users file
 // that can't be read is an error, so lmon doesn't start with nobody allowed
 // in; a store that can't be read leaves only the env admin until it loads.
 func setupAuthState(ctx context.Context, server *web.Server, st *stateStore) error {
@@ -270,19 +271,20 @@ func setupAuthState(ctx context.Context, server *web.Server, st *stateStore) err
 	if admin == "" {
 		return nil
 	}
+	path := os.Getenv("LMON_USERS_FILE")
+	if path == "" {
+		path = defaultUsersFile
+	}
 	if st != nil {
+		// The users file, if there is one, seeds a new users object.
 		obj := st.client.Object("users.json")
-		store, err := auth.NewObjectStore(ctx, obj, obj.String(), admin)
+		store, err := auth.NewObjectStore(ctx, obj, obj.String(), admin, path)
 		if err != nil {
 			return err
 		}
 		server.SetAuth(store)
 		log.Printf("Logins enforced: admin %s, users in %s", store.AdminEmail(), obj)
 		return nil
-	}
-	path := os.Getenv("LMON_USERS_FILE")
-	if path == "" {
-		path = defaultUsersFile
 	}
 	store, err := auth.NewStore(path, admin)
 	if err != nil {

@@ -302,7 +302,8 @@ config and the users in an S3-compatible store (for example Cloudflare R2), set:
 | `LMON_STATE_REFRESH` | How often to check for changes made by other instances, as a Go duration. Default `30s`. |
 
 - At the first start the config object does not exist. lmon creates it from
-  the local config file and creates an empty users list. An instance without
+  the local config file. The users object is created from `LMON_USERS_FILE`
+  if that file exists and is valid, or as an empty list if there is no file. An instance without
   a local config file runs on defaults and does not create the object; its
   first saved change does. Later starts ignore the local config file.
 - Every instance that shares a prefix runs the same config: the same role and

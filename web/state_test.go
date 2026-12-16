@@ -180,9 +180,9 @@ func TestRefreshReloadsUsers(t *testing.T) {
 	defer cancel()
 	fake := objstoretest.New(t)
 	s := startStateServer(ctx, t, fake)
-	a, err := auth.NewObjectStore(ctx, fake.Client().Object("users.json"), "users.json", testAdmin)
+	a, err := auth.NewObjectStore(ctx, fake.Client().Object("users.json"), "users.json", testAdmin, "")
 	require.NoError(t, err)
-	b, err := auth.NewObjectStore(ctx, fake.Client().Object("users.json"), "users.json", testAdmin)
+	b, err := auth.NewObjectStore(ctx, fake.Client().Object("users.json"), "users.json", testAdmin, "")
 	require.NoError(t, err)
 	s.SetAuth(b)
 

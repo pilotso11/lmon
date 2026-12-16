@@ -72,6 +72,8 @@ type Store struct {
 	name    string
 	version string
 	loaded  bool
+	// seedFile, if set, is a local users file that fills a new users object.
+	seedFile string
 }
 
 // NewStore loads the users file at path. A missing file means no users. A file
@@ -90,12 +92,14 @@ func NewStore(path, adminEmail string) (*Store, error) {
 
 // NewObjectStore loads the users from an object store. If it can't, the store
 // starts not loaded: only the env-var admin can sign in, changes return
-// ErrNotLoaded, and Refresh keeps trying.
-func NewObjectStore(ctx context.Context, b objstore.Backend, name, adminEmail string) (*Store, error) {
+// ErrNotLoaded, and Refresh keeps trying. When the object does not exist yet
+// it is created from seedFile, a local users file, if that exists.
+func NewObjectStore(ctx context.Context, b objstore.Backend, name, adminEmail, seedFile string) (*Store, error) {
 	s, err := newStore(b, name, adminEmail)
 	if err != nil {
 		return nil, err
 	}
+	s.seedFile = seedFile
 	if err := s.reload(ctx); err != nil {
 		log.Printf("users: can't load %s; only %s can sign in until it loads: %v", name, s.admin, err)
 	}
@@ -148,6 +152,11 @@ func (s *Store) reload(ctx context.Context) error {
 			return nil
 		}
 		users := map[string]Role{}
+		if missing && !s.loaded && s.seedFile != "" {
+			if users, err = s.readSeed(); err != nil {
+				return err
+			}
+		}
 		if missing && s.loaded {
 			// Deleted while running: recreate it from memory rather than
 			// dropping every user.
@@ -169,26 +178,52 @@ func (s *Store) reload(ctx context.Context) error {
 	}
 }
 
+// readSeed reads the local users file that seeds a new users object. No file
+// means no users. A file that can't be read or holds an invalid entry is an
+// error, so a bad file is never copied.
+func (s *Store) readSeed() (map[string]Role, error) {
+	data, err := os.ReadFile(s.seedFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]Role{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read users file: %w", err)
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return map[string]Role{}, nil
+	}
+	users, err := parseUsers(s.seedFile, s.admin, data)
+	if err != nil {
+		return nil, err
+	}
+	log.Printf("users: seeding %s from %s", s.name, s.seedFile)
+	return users, nil
+}
+
 func (s *Store) parse(data []byte) (map[string]Role, error) {
+	return parseUsers(s.name, s.admin, data)
+}
+
+func parseUsers(name, admin string, data []byte) (map[string]Role, error) {
 	var f usersFile
 	if err := json.Unmarshal(data, &f); err != nil {
-		return nil, fmt.Errorf("parse users file %s: %w", s.name, err)
+		return nil, fmt.Errorf("parse users file %s: %w", name, err)
 	}
 	users := map[string]Role{}
 	for _, u := range f.Users {
 		email := NormalizeEmail(u.Email)
 		switch {
 		case !validEmail(email):
-			return nil, fmt.Errorf("users file %s: %q: %w", s.name, u.Email, ErrInvalidEmail)
+			return nil, fmt.Errorf("users file %s: %q: %w", name, u.Email, ErrInvalidEmail)
 		case !u.Role.Valid():
-			return nil, fmt.Errorf("users file %s: %q role %q: %w", s.name, u.Email, u.Role, ErrInvalidRole)
-		case email == s.admin:
+			return nil, fmt.Errorf("users file %s: %q role %q: %w", name, u.Email, u.Role, ErrInvalidRole)
+		case email == admin:
 			// The env var wins, e.g. after handing the admin role to a file user.
-			log.Printf("users file %s: %s is LMON_ADMIN_EMAIL; ignoring its file entry", s.name, u.Email)
+			log.Printf("users file %s: %s is LMON_ADMIN_EMAIL; ignoring its file entry", name, u.Email)
 			continue
 		}
 		if _, dup := users[email]; dup {
-			return nil, fmt.Errorf("users file %s: %q: %w", s.name, u.Email, ErrExists)
+			return nil, fmt.Errorf("users file %s: %q: %w", name, u.Email, ErrExists)
 		}
 		users[email] = u.Role
 	}

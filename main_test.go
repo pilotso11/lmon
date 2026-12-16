@@ -284,3 +284,19 @@ func Test_Main_WithStateStore(t *testing.T) {
 	}, 2*time.Second, 10*time.Millisecond)
 	assert.Contains(t, logWriter.String(), "State store: s3://bucket/lmon/ (refresh every 20ms)")
 }
+
+func TestSetupAuthStateSeedsUsersFromFile(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fake := objstoretest.New(t)
+	st := &stateStore{client: fake.Client(), refresh: time.Hour}
+	path := filepath.Join(t.TempDir(), "users.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"users":[{"email":"ops@example.com","role":"view"}]}`), 0o600))
+	t.Setenv("LMON_ADMIN_EMAIL", "admin@example.com")
+	t.Setenv("LMON_USERS_FILE", path)
+	s, _ := web.StartTestServer(ctx, t, "")
+	require.NoError(t, setupAuthState(ctx, s, st))
+	stored, ok := fake.Object("users.json")
+	require.True(t, ok)
+	assert.Contains(t, string(stored), "ops@example.com")
+}
