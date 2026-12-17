@@ -12,7 +12,7 @@
 //   - icon: UI icon (optional).
 //   - On each check:
 //   - Retrieves memory usage stats.
-//   - Formats the used percentage as a string.
+//   - Formats the used percentage (total minus available) as a string.
 //   - Status is:
 //   - Green: Below 90% of threshold.
 //   - Amber: Between 90% of threshold and threshold.
@@ -138,13 +138,14 @@ func (c Mem) Check(_ context.Context) monitors.Result {
 			Value:  fmt.Sprintf("error getting mem usage: %v", err),
 		}
 	}
-	val := fmt.Sprintf("%.1f%% (%.1f GB)", usage.UsedPercent, float64(usage.Total)/common.Gigibyte)
-	val2 := fmt.Sprintf("%.1f GB used, %.1f GB free", float64(usage.Used)/common.Gigibyte, float64(usage.Available)/common.Gigibyte)
+	used, pct := usedMemory(usage)
+	val := fmt.Sprintf("%.1f%% of %.1f GB", pct, float64(usage.Total)/common.Gigibyte)
+	val2 := fmt.Sprintf("%.1f GB used, %.1f GB available", float64(used)/common.Gigibyte, float64(usage.Total-used)/common.Gigibyte)
 	status := monitors.RAGGreen
 	switch {
-	case usage.UsedPercent >= float64(c.threshold):
+	case pct >= float64(c.threshold):
 		status = monitors.RAGRed
-	case usage.UsedPercent >= float64(c.threshold)*.9:
+	case pct >= float64(c.threshold)*.9:
 		status = monitors.RAGAmber
 	}
 	return monitors.Result{
@@ -152,4 +153,16 @@ func (c Mem) Check(_ context.Context) monitors.Result {
 		Value:  val,
 		Value2: val2,
 	}
+}
+
+// usedMemory returns the memory the kernel cannot hand out, as bytes and a
+// percentage of total. gopsutil's Used leaves out page cache that cannot be
+// reclaimed (such as tmpfs), so it under-reports. Use Available where the
+// platform gives it.
+func usedMemory(usage *mem.VirtualMemoryStat) (uint64, float64) {
+	if usage.Total == 0 || usage.Available == 0 || usage.Available > usage.Total {
+		return usage.Used, usage.UsedPercent
+	}
+	used := usage.Total - usage.Available
+	return used, float64(used) / float64(usage.Total) * 100
 }

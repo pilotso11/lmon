@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shirou/gopsutil/v3/mem"
 	"github.com/stretchr/testify/assert"
 	"go.uber.org/atomic"
 
@@ -80,12 +81,12 @@ func TestMem_Check_Mock(t *testing.T) {
 		threshold int
 		want      monitors.Result
 	}{
-		{"green 50", 50, nil, 90, monitors.Result{Status: monitors.RAGGreen, Value: "50.0% (100.0 GB)", Value2: "50.0 GB used, 50.0 GB free"}},
-		{"green 90", 80, nil, 90, monitors.Result{Status: monitors.RAGGreen, Value: "80.0% (100.0 GB)", Value2: "80.0 GB used, 20.0 GB free"}},
-		{"amber 81", 81, nil, 90, monitors.Result{Status: monitors.RAGAmber, Value: "81.0% (100.0 GB)", Value2: "81.0 GB used, 19.0 GB free"}},
-		{"amber 89", 89, nil, 90, monitors.Result{Status: monitors.RAGAmber, Value: "89.0% (100.0 GB)", Value2: "89.0 GB used, 11.0 GB free"}},
-		{"red 90", 90, nil, 90, monitors.Result{Status: monitors.RAGRed, Value: "90.0% (100.0 GB)", Value2: "90.0 GB used, 10.0 GB free"}},
-		{"red 100", 100, nil, 90, monitors.Result{Status: monitors.RAGRed, Value: "100.0% (100.0 GB)", Value2: "100.0 GB used, 0.0 GB free"}},
+		{"green 50", 50, nil, 90, monitors.Result{Status: monitors.RAGGreen, Value: "50.0% of 100.0 GB", Value2: "50.0 GB used, 50.0 GB available"}},
+		{"green 90", 80, nil, 90, monitors.Result{Status: monitors.RAGGreen, Value: "80.0% of 100.0 GB", Value2: "80.0 GB used, 20.0 GB available"}},
+		{"amber 81", 81, nil, 90, monitors.Result{Status: monitors.RAGAmber, Value: "81.0% of 100.0 GB", Value2: "81.0 GB used, 19.0 GB available"}},
+		{"amber 89", 89, nil, 90, monitors.Result{Status: monitors.RAGAmber, Value: "89.0% of 100.0 GB", Value2: "89.0 GB used, 11.0 GB available"}},
+		{"red 90", 90, nil, 90, monitors.Result{Status: monitors.RAGRed, Value: "90.0% of 100.0 GB", Value2: "90.0 GB used, 10.0 GB available"}},
+		{"red 100", 100, nil, 90, monitors.Result{Status: monitors.RAGRed, Value: "100.0% of 100.0 GB", Value2: "100.0 GB used, 0.0 GB available"}},
 		{"err", 100, os.ErrPermission, 90, monitors.Result{Status: monitors.RAGError, Value: "error getting mem usage: permission denied"}},
 	}
 
@@ -101,4 +102,39 @@ func TestMem_Check_Mock(t *testing.T) {
 		})
 
 	}
+}
+
+type stubMemProvider struct{ stat mem.VirtualMemoryStat }
+
+func (s stubMemProvider) Usage() (*mem.VirtualMemoryStat, error) { return &s.stat, nil }
+
+// TestMem_Check_UsesAvailable checks that usage counts all memory the kernel
+// cannot hand out. gopsutil's Used and UsedPercent leave out page cache that is
+// not reclaimable (such as tmpfs), so they under-report. The stat is from
+// review-node's /proc/meminfo.
+func TestMem_Check_UsesAvailable(t *testing.T) {
+	const kb = 1024
+	stat := mem.VirtualMemoryStat{
+		Total:       6062052 * kb,
+		Available:   4863456 * kb,
+		Used:        708812 * kb,
+		UsedPercent: 11.7,
+	}
+	r := NewMem(90, "", 0, stubMemProvider{stat}).Check(t.Context())
+	assert.Equal(t, "19.8% of 5.8 GB", r.Value)
+	assert.Equal(t, "1.1 GB used, 4.6 GB available", r.Value2)
+}
+
+// TestMem_Check_NoAvailable falls back to gopsutil's figures when the
+// platform does not report available memory.
+func TestMem_Check_NoAvailable(t *testing.T) {
+	stat := mem.VirtualMemoryStat{
+		Total:       100 * common.Gigibyte,
+		Used:        30 * common.Gigibyte,
+		UsedPercent: 30,
+	}
+	r := NewMem(90, "", 0, stubMemProvider{stat}).Check(t.Context())
+	assert.Equal(t, monitors.RAGGreen, r.Status)
+	assert.Equal(t, "30.0% of 100.0 GB", r.Value)
+	assert.Equal(t, "30.0 GB used, 70.0 GB available", r.Value2)
 }
