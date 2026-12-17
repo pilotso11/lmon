@@ -143,3 +143,13 @@ func TestMem_Check_ZeroTotal(t *testing.T) {
 	assert.Equal(t, monitors.RAGError, r.Status)
 	assert.Equal(t, "error getting mem usage: total memory is 0", r.Value)
 }
+
+// TestMem_Check_AvailableAboveTotal checks that a bad Available does not wrap
+// the uint64 subtraction.
+func TestMem_Check_AvailableAboveTotal(t *testing.T) {
+	stat := mem.VirtualMemoryStat{Total: 100 * common.Gigibyte, Available: 120 * common.Gigibyte}
+	r := NewMem(90, "", 0, MockMemProvider{stat: &stat}).Check(t.Context())
+	assert.Equal(t, monitors.RAGGreen, r.Status)
+	assert.Equal(t, "0.0% of 100.0 GB", r.Value)
+	assert.Equal(t, "0.0 GB used, 100.0 GB available", r.Value2)
+}
