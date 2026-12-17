@@ -104,10 +104,6 @@ func TestMem_Check_Mock(t *testing.T) {
 	}
 }
 
-type stubMemProvider struct{ stat mem.VirtualMemoryStat }
-
-func (s stubMemProvider) Usage() (*mem.VirtualMemoryStat, error) { return &s.stat, nil }
-
 // TestMem_Check_UsesAvailable checks that usage counts all memory the kernel
 // cannot hand out. gopsutil's Used and UsedPercent leave out page cache that is
 // not reclaimable (such as tmpfs), so they under-report. The stat is from
@@ -120,7 +116,7 @@ func TestMem_Check_UsesAvailable(t *testing.T) {
 		Used:        708812 * kb,
 		UsedPercent: 11.7,
 	}
-	r := NewMem(90, "", 0, stubMemProvider{stat}).Check(t.Context())
+	r := NewMem(90, "", 0, MockMemProvider{stat: &stat}).Check(t.Context())
 	assert.Equal(t, "19.8% of 5.8 GB", r.Value)
 	assert.Equal(t, "1.1 GB used, 4.6 GB available", r.Value2)
 }
@@ -133,15 +129,14 @@ func TestMem_Check_NoneAvailable(t *testing.T) {
 		Used:        40 * common.Gigibyte,
 		UsedPercent: 40,
 	}
-	r := NewMem(90, "", 0, stubMemProvider{stat}).Check(t.Context())
+	r := NewMem(90, "", 0, MockMemProvider{stat: &stat}).Check(t.Context())
 	assert.Equal(t, monitors.RAGRed, r.Status)
 	assert.Equal(t, "100.0% of 100.0 GB", r.Value)
 	assert.Equal(t, "100.0 GB used, 0.0 GB available", r.Value2)
 }
 
-// TestMem_Check_ZeroTotal checks that an empty stat does not divide by zero.
+// TestMem_Check_ZeroTotal checks that an empty stat is an error, not Green.
 func TestMem_Check_ZeroTotal(t *testing.T) {
-	r := NewMem(90, "", 0, stubMemProvider{}).Check(t.Context())
-	assert.Equal(t, monitors.RAGGreen, r.Status)
-	assert.Equal(t, "0.0% of 0.0 GB", r.Value)
+	r := NewMem(90, "", 0, MockMemProvider{stat: &mem.VirtualMemoryStat{}}).Check(t.Context())
+	assert.Equal(t, monitors.RAGError, r.Status)
 }

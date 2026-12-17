@@ -40,9 +40,10 @@ func NewMockCpuProvider(initial float64) *MockCpuProvider {
 // MockMemProvider is a mock implementation of MemProvider for testing.
 // It allows simulation of memory usage and errors.
 type MockMemProvider struct {
-	Current *atomic.Float64 // Current memory usage percentage (0-100)
-	total   float64         // Total memory size in bytes
-	err     error           // Error to return from Usage, if any
+	Current *atomic.Float64        // Current memory usage percentage (0-100)
+	total   float64                // Total memory size in bytes
+	err     error                  // Error to return from Usage, if any
+	stat    *mem.VirtualMemoryStat // Fixed stat to return instead, if set
 }
 
 // Usage returns a mocked mem.VirtualMemoryStat based on the Current value and total size.
@@ -50,10 +51,14 @@ func (m MockMemProvider) Usage() (*mem.VirtualMemoryStat, error) {
 	if m.err != nil {
 		return nil, m.err
 	}
+	if m.stat != nil {
+		return m.stat, nil
+	}
+	used := uint64(m.Current.Load() / 100.0 * m.total)
 	return &mem.VirtualMemoryStat{
 		Total:       uint64(m.total),
-		Available:   uint64(m.total * (1 - m.Current.Load()/100)),
-		Used:        uint64(m.Current.Load() / 100.0 * m.total),
+		Available:   uint64(m.total) - used,
+		Used:        used,
 		UsedPercent: m.Current.Load(),
 	}, nil
 }

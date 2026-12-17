@@ -21,7 +21,7 @@
 //
 // Example usage:
 //
-//	memMonitor := NewMem(80, "", nil)
+//	memMonitor := NewMem(80, "", 1, nil)
 //	result := memMonitor.Check(context.Background())
 //	fmt.Println(result.Status, result.Value)
 package system
@@ -138,9 +138,20 @@ func (c Mem) Check(_ context.Context) monitors.Result {
 			Value:  fmt.Sprintf("error getting mem usage: %v", err),
 		}
 	}
-	used, pct := usedMemory(usage)
+	if usage.Total == 0 {
+		return monitors.Result{
+			Status: monitors.RAGError,
+			Value:  "error getting mem usage: total memory is 0",
+		}
+	}
+	// Count what the kernel cannot hand out. gopsutil's Used and UsedPercent
+	// leave out page cache that cannot be reclaimed, such as tmpfs, so they
+	// under-report.
+	avail := min(usage.Available, usage.Total)
+	used := usage.Total - avail
+	pct := float64(used) / float64(usage.Total) * 100
 	val := fmt.Sprintf("%.1f%% of %.1f GB", pct, float64(usage.Total)/common.Gigibyte)
-	val2 := fmt.Sprintf("%.1f GB used, %.1f GB available", float64(used)/common.Gigibyte, float64(usage.Total-used)/common.Gigibyte)
+	val2 := fmt.Sprintf("%.1f GB used, %.1f GB available", float64(used)/common.Gigibyte, float64(avail)/common.Gigibyte)
 	status := monitors.RAGGreen
 	switch {
 	case pct >= float64(c.threshold):
@@ -153,16 +164,4 @@ func (c Mem) Check(_ context.Context) monitors.Result {
 		Value:  val,
 		Value2: val2,
 	}
-}
-
-// usedMemory returns the memory the kernel cannot hand out (total minus
-// available), as bytes and a percentage of total. gopsutil's Used and
-// UsedPercent leave out page cache that cannot be reclaimed, such as tmpfs,
-// so they under-report.
-func usedMemory(usage *mem.VirtualMemoryStat) (uint64, float64) {
-	if usage.Total == 0 {
-		return 0, 0
-	}
-	used := usage.Total - min(usage.Available, usage.Total)
-	return used, float64(used) / float64(usage.Total) * 100
 }
