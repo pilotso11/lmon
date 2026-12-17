@@ -155,14 +155,14 @@ func (c Mem) Check(_ context.Context) monitors.Result {
 	}
 }
 
-// usedMemory returns the memory the kernel cannot hand out, as bytes and a
-// percentage of total. gopsutil's Used leaves out page cache that cannot be
-// reclaimed (such as tmpfs), so it under-reports. Use Available where the
-// platform gives it.
+// usedMemory returns the memory the kernel cannot hand out (total minus
+// available), as bytes and a percentage of total. gopsutil's Used and
+// UsedPercent leave out page cache that cannot be reclaimed, such as tmpfs,
+// so they under-report.
 func usedMemory(usage *mem.VirtualMemoryStat) (uint64, float64) {
-	if usage.Total == 0 || usage.Available == 0 || usage.Available > usage.Total {
-		return usage.Used, usage.UsedPercent
+	if usage.Total == 0 {
+		return 0, 0
 	}
-	used := usage.Total - usage.Available
+	used := usage.Total - min(usage.Available, usage.Total)
 	return used, float64(used) / float64(usage.Total) * 100
 }

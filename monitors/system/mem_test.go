@@ -125,16 +125,23 @@ func TestMem_Check_UsesAvailable(t *testing.T) {
 	assert.Equal(t, "1.1 GB used, 4.6 GB available", r.Value2)
 }
 
-// TestMem_Check_NoAvailable falls back to gopsutil's figures when the
-// platform does not report available memory.
-func TestMem_Check_NoAvailable(t *testing.T) {
+// TestMem_Check_NoneAvailable checks that a host with no available memory
+// is Red, whatever gopsutil's lower Used figure says.
+func TestMem_Check_NoneAvailable(t *testing.T) {
 	stat := mem.VirtualMemoryStat{
 		Total:       100 * common.Gigibyte,
-		Used:        30 * common.Gigibyte,
-		UsedPercent: 30,
+		Used:        40 * common.Gigibyte,
+		UsedPercent: 40,
 	}
 	r := NewMem(90, "", 0, stubMemProvider{stat}).Check(t.Context())
+	assert.Equal(t, monitors.RAGRed, r.Status)
+	assert.Equal(t, "100.0% of 100.0 GB", r.Value)
+	assert.Equal(t, "100.0 GB used, 0.0 GB available", r.Value2)
+}
+
+// TestMem_Check_ZeroTotal checks that an empty stat does not divide by zero.
+func TestMem_Check_ZeroTotal(t *testing.T) {
+	r := NewMem(90, "", 0, stubMemProvider{}).Check(t.Context())
 	assert.Equal(t, monitors.RAGGreen, r.Status)
-	assert.Equal(t, "30.0% of 100.0 GB", r.Value)
-	assert.Equal(t, "30.0 GB used, 70.0 GB available", r.Value2)
+	assert.Equal(t, "0.0% of 0.0 GB", r.Value)
 }
