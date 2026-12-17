@@ -12,7 +12,7 @@
 //   - icon: UI icon (optional).
 //   - On each check:
 //   - Retrieves memory usage stats.
-//   - Formats the used percentage as a string.
+//   - Formats the used percentage (total minus available) as a string.
 //   - Status is:
 //   - Green: Below 90% of threshold.
 //   - Amber: Between 90% of threshold and threshold.
@@ -21,7 +21,7 @@
 //
 // Example usage:
 //
-//	memMonitor := NewMem(80, "", nil)
+//	memMonitor := NewMem(80, "", 1, nil)
 //	result := memMonitor.Check(context.Background())
 //	fmt.Println(result.Status, result.Value)
 package system
@@ -138,13 +138,25 @@ func (c Mem) Check(_ context.Context) monitors.Result {
 			Value:  fmt.Sprintf("error getting mem usage: %v", err),
 		}
 	}
-	val := fmt.Sprintf("%.1f%% (%.1f GB)", usage.UsedPercent, float64(usage.Total)/common.Gigibyte)
-	val2 := fmt.Sprintf("%.1f GB used, %.1f GB free", float64(usage.Used)/common.Gigibyte, float64(usage.Available)/common.Gigibyte)
+	if usage.Total == 0 {
+		return monitors.Result{
+			Status: monitors.RAGError,
+			Value:  "error getting mem usage: total memory is 0",
+		}
+	}
+	// Count what the kernel cannot hand out. gopsutil's Used and UsedPercent
+	// leave out page cache that cannot be reclaimed, such as tmpfs, so they
+	// under-report.
+	avail := min(usage.Available, usage.Total)
+	used := usage.Total - avail
+	pct := float64(used) / float64(usage.Total) * 100
+	val := fmt.Sprintf("%.1f%% of %.1f GB", pct, float64(usage.Total)/common.Gigibyte)
+	val2 := fmt.Sprintf("%.1f GB used, %.1f GB available", float64(used)/common.Gigibyte, float64(avail)/common.Gigibyte)
 	status := monitors.RAGGreen
 	switch {
-	case usage.UsedPercent >= float64(c.threshold):
+	case pct >= float64(c.threshold):
 		status = monitors.RAGRed
-	case usage.UsedPercent >= float64(c.threshold)*.9:
+	case pct >= float64(c.threshold)*.9:
 		status = monitors.RAGAmber
 	}
 	return monitors.Result{

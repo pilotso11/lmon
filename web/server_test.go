@@ -19,6 +19,7 @@ import (
 	"lmon/db"
 	"lmon/monitors"
 	"lmon/monitors/k8scnpg"
+	"lmon/monitors/system"
 )
 
 // TestNewServerWithContext_Smoke verifies that the server can be created, started, and stopped without panicking.
@@ -1387,7 +1388,7 @@ func TestResultsToSnapshotsParsesRealFormats(t *testing.T) {
 	cases := map[string]*float64{
 		"42.3% used":                  ptr(42.3),
 		"85.5% (4 CPUs)":              ptr(85.5),
-		"61.0% (3.8 GB)":              ptr(61.0),
+		"61.0% of 3.8 GB":             ptr(61.0),
 		"12 ms":                       ptr(12),
 		"200 (200 OK)":                nil,
 		"3/5 healthy (60%)":           nil,
@@ -1409,3 +1410,13 @@ func TestResultsToSnapshotsParsesRealFormats(t *testing.T) {
 }
 
 func ptr(f float64) *float64 { return &f }
+
+// TestResultsToSnapshotsParsesMemCheck feeds a real Mem.Check result through
+// resultsToSnapshots, so a change to the mem format can't break history unseen.
+func TestResultsToSnapshotsParsesMemCheck(t *testing.T) {
+	r := system.NewMem(90, "", 0, system.NewMockMemProvider(61)).Check(t.Context())
+	snaps := resultsToSnapshots("n", map[string]monitors.Result{"system_mem": r})
+	require.Len(t, snaps, 1)
+	require.NotNil(t, snaps[0].Value, r.Value)
+	assert.InDelta(t, 61.0, *snaps[0].Value, 0.05, r.Value)
+}

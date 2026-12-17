@@ -33,3 +33,19 @@ func TestNewMockMemProvider(t *testing.T) {
 	assert.Equal(t, uint64(common.Gigibyte*60), u.Available, "Available should match 60% of total")
 
 }
+
+// TestMockMemProvider_ClampsCurrent checks that out-of-range usage does not
+// wrap Available.
+func TestMockMemProvider_ClampsCurrent(t *testing.T) {
+	m := NewMockMemProvider(150)
+	u, err := m.Usage()
+	assert.NoError(t, err)
+	assert.Equal(t, u.Total, u.Used)
+	assert.Equal(t, uint64(0), u.Available)
+
+	m.Current.Store(-10)
+	u, err = m.Usage()
+	assert.NoError(t, err)
+	assert.Equal(t, uint64(0), u.Used)
+	assert.Equal(t, u.Total, u.Available)
+}
