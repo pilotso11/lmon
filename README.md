@@ -142,7 +142,7 @@ webhook:
 
 **Notes:**
 - Disk and healthcheck monitors are keyed by name (e.g., `root`, `home`, `self`, `google`).
-- `system.cpu` and `system.memory` thresholds are percentages.
+- `system.cpu` and `system.memory` thresholds are percentages. Memory usage is total minus available (MemAvailable on Linux), so it includes cache the kernel cannot reclaim, such as tmpfs.
 - `ping.amberThreshold` is the response time in milliseconds that triggers amber (warning) status.
 - `docker.containers` can be a comma or space-separated list of container names or IDs.
 - `docker.threshold` is the maximum restart count before alerting.

@@ -1387,7 +1387,7 @@ func TestResultsToSnapshotsParsesRealFormats(t *testing.T) {
 	cases := map[string]*float64{
 		"42.3% used":                  ptr(42.3),
 		"85.5% (4 CPUs)":              ptr(85.5),
-		"61.0% (3.8 GB)":              ptr(61.0),
+		"61.0% of 3.8 GB":             ptr(61.0),
 		"12 ms":                       ptr(12),
 		"200 (200 OK)":                nil,
 		"3/5 healthy (60%)":           nil,

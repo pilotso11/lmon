@@ -116,7 +116,9 @@ func TestMem_Check_UsesAvailable(t *testing.T) {
 		Used:        708812 * kb,
 		UsedPercent: 11.7,
 	}
-	r := NewMem(90, "", 0, MockMemProvider{stat: &stat}).Check(t.Context())
+	// gopsutil's 11.7% would be Green against a threshold of 15.
+	r := NewMem(15, "", 0, MockMemProvider{stat: &stat}).Check(t.Context())
+	assert.Equal(t, monitors.RAGRed, r.Status)
 	assert.Equal(t, "19.8% of 5.8 GB", r.Value)
 	assert.Equal(t, "1.1 GB used, 4.6 GB available", r.Value2)
 }

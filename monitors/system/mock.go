@@ -54,7 +54,7 @@ func (m MockMemProvider) Usage() (*mem.VirtualMemoryStat, error) {
 	if m.stat != nil {
 		return m.stat, nil
 	}
-	used := uint64(m.Current.Load() / 100.0 * m.total)
+	used := uint64(min(max(m.Current.Load(), 0), 100) / 100.0 * m.total)
 	return &mem.VirtualMemoryStat{
 		Total:       uint64(m.total),
 		Available:   uint64(m.total) - used,
