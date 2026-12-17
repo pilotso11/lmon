@@ -141,4 +141,5 @@ func TestMem_Check_NoneAvailable(t *testing.T) {
 func TestMem_Check_ZeroTotal(t *testing.T) {
 	r := NewMem(90, "", 0, MockMemProvider{stat: &mem.VirtualMemoryStat{}}).Check(t.Context())
 	assert.Equal(t, monitors.RAGError, r.Status)
+	assert.Equal(t, "error getting mem usage: total memory is 0", r.Value)
 }
